@@ -406,6 +406,63 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Buyer and merchant conversations are private to their two participants.
+    function inboxUser() { return request.auth!=null && request.auth.token.email_verified==true; }
+    function inboxMember(t) { return inboxUser() && request.auth.uid in t.participants; }
+    function inboxThreadShape(t,id) {
+      return t.keys().hasOnly(['buyerUid','merchantUid','participants','buyerName','merchantName','merchantAvatarUrl','lastMessage','lastMessageId','lastSenderUid','lastMessageAt','buyerReadAt','merchantReadAt','createdAt','updatedAt'])
+        && t.buyerUid is string && t.buyerUid.matches('[A-Za-z0-9_-]{1,128}') && t.merchantUid is string && t.merchantUid.matches('[A-Za-z0-9_-]{1,128}')
+        && t.buyerUid!=t.merchantUid && id==t.buyerUid+'~'+t.merchantUid && t.participants==[t.buyerUid,t.merchantUid]
+        && bounded(t.buyerName,100) && t.buyerName.size()>0 && bounded(t.merchantName,80) && bounded(t.merchantAvatarUrl,80000)
+        && bounded(t.lastMessage,2000) && bounded(t.lastMessageId,80) && bounded(t.lastSenderUid,128)
+        && (t.lastMessageAt==null || t.lastMessageAt is timestamp) && (t.buyerReadAt==null || t.buyerReadAt is timestamp) && (t.merchantReadAt==null || t.merchantReadAt is timestamp)
+        && t.createdAt is timestamp && t.updatedAt is timestamp;
+    }
+    function inboxNew(t,id) {
+      let m=get(/databases/$(database)/documents/publicMerchants/$(t.merchantUid)).data;
+      return inboxUser() && request.auth.uid==t.buyerUid && inboxThreadShape(t,id)
+        && get(/databases/$(database)/documents/merchantAccounts/$(t.merchantUid)).data.status=='approved'
+        && t.merchantName==m.name && t.merchantAvatarUrl==m.get('avatarUrl','')
+        && t.lastMessage=='' && t.lastMessageId=='' && t.lastSenderUid=='' && t.lastMessageAt==null && t.buyerReadAt==null && t.merchantReadAt==null
+        && t.createdAt==request.time && t.updatedAt==request.time;
+    }
+    function inboxSummary(t,old,id) {
+      let msg=getAfter(/databases/$(database)/documents/conversations/$(id)/messages/$(t.lastMessageId)).data;
+      return inboxMember(old) && inboxThreadShape(t,id)
+        && t.diff(old).affectedKeys().hasOnly(['lastMessage','lastMessageId','lastSenderUid','lastMessageAt','updatedAt','buyerReadAt','merchantReadAt'])
+        && t.lastMessageId.matches('[A-Za-z0-9_-]{16,80}') && t.lastMessageId!=old.lastMessageId
+        && !exists(/databases/$(database)/documents/conversations/$(id)/messages/$(t.lastMessageId))
+        && msg.senderUid==request.auth.uid && msg.text==t.lastMessage && msg.createdAt==request.time
+        && t.lastSenderUid==request.auth.uid && t.lastMessageAt==request.time && t.updatedAt==request.time
+        && (old.lastMessageAt==null || request.time>=old.lastMessageAt+duration.value(1,'s'))
+        && (request.auth.uid==old.buyerUid ? t.buyerReadAt==request.time && t.merchantReadAt==old.merchantReadAt : t.merchantReadAt==request.time && t.buyerReadAt==old.buyerReadAt);
+    }
+    function inboxRead(t,old) {
+      return inboxMember(old) && (request.auth.uid==old.buyerUid
+        ? t.diff(old).affectedKeys().hasOnly(['buyerReadAt']) && t.buyerReadAt==request.time
+        : t.diff(old).affectedKeys().hasOnly(['merchantReadAt']) && t.merchantReadAt==request.time);
+    }
+    function inboxMessage(m,id,msgId) {
+      let t=getAfter(/databases/$(database)/documents/conversations/$(id)).data;
+      return inboxMember(t) && msgId.matches('[A-Za-z0-9_-]{16,80}')
+        && m.keys().hasOnly(['senderUid','text','orderId','createdAt']) && m.senderUid==request.auth.uid
+        && bounded(m.text,2000) && m.text.size()>0 && bounded(m.orderId,80) && m.createdAt==request.time
+        && t.lastMessageId==msgId && t.lastMessage==m.text && t.lastSenderUid==m.senderUid && t.lastMessageAt==request.time
+        && (m.orderId=='' || (get(/databases/$(database)/documents/customerOrders/$(m.orderId)).data.buyerUid==t.buyerUid && get(/databases/$(database)/documents/customerOrders/$(m.orderId)).data.merchantId==t.merchantUid));
+    }
+    match /conversations/{id} {
+      allow get: if inboxUser() && (resource==null || inboxMember(resource.data));
+      allow list: if inboxMember(resource.data);
+      allow create: if inboxNew(request.resource.data,id);
+      allow update: if inboxRead(request.resource.data,resource.data) || (request.resource.data.lastMessageId.matches('[A-Za-z0-9_-]{16,80}') && inboxSummary(request.resource.data,resource.data,id));
+      allow delete: if false;
+      match /messages/{messageId} {
+        allow get,list: if inboxMember(get(/databases/$(database)/documents/conversations/$(id)).data);
+        allow create: if inboxMessage(request.resource.data,id,messageId);
+        allow update,delete: if false;
+      }
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

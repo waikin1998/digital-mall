@@ -1,5 +1,6 @@
+import {initInboxBackend} from './inbox-backend.js?v=20261206inbox1';
 import {initTopupBackend} from './topup-backend.js?v=20261206topup3';
-import {createCheckoutClient} from './checkout-backend.js?v=20261206checkout1';
+import {createCheckoutClient} from './checkout-backend.js?v=20261206backup1';
 import {initUserAdminBackend} from './user-admin-backend.js?v=20261206income2';
 import {initMerchantBackend} from './merchant-backend.js?v=20261206orders1';
 // Firebase web configuration is public. Database permissions enforce account isolation.
@@ -10,6 +11,7 @@ const app=initializeApp({apiKey:'AIzaSyCeqS4zv3cD8Eky-TCIy-yovcdCHoPFUHs',authDo
 const auth=getAuth(app),db=getFirestore(app),provider=new GoogleAuthProvider();
 initMerchantBackend({db,auth});
 initUserAdminBackend({db,auth});
+initInboxBackend({db,auth});
 window.mallCheckoutApi=createCheckoutClient(auth);
 initTopupBackend(auth);
 provider.setCustomParameters({prompt:'select_account'});auth.languageCode='zh-CN';
