@@ -1,0 +1,28 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner(uid) { return request.auth != null && request.auth.uid == uid && request.auth.token.email_verified == true; }
+    match /wallets/{uid} {
+      allow get: if owner(uid);
+      allow list, update, delete: if false;
+      // An authenticated customer can initialize exactly one zero wallet. All money mutations use the private admin backend.
+      allow create: if owner(uid)
+        && request.resource.data.keys().hasOnly(['uid','email','currency','balanceCents','totalCreditCents','totalDebitCents','totalRefundCents','lastEntryId','createdAt','updatedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.currency == 'USD'
+        && request.resource.data.balanceCents == 0
+        && request.resource.data.totalCreditCents == 0
+        && request.resource.data.totalDebitCents == 0
+        && request.resource.data.totalRefundCents == 0
+        && request.resource.data.lastEntryId == ''
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      match /entries/{entry} {
+        allow read: if owner(uid);
+        allow write: if false;
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
