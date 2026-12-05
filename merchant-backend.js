@@ -27,14 +27,14 @@ export function createMerchantRepository(db,auth){
 }
 export function initMerchantBackend({db,auth}){
  const repo=createMerchantRepository(db,auth);window.mallMerchantApi=repo;
- const state={ready:false,user:null,isAdmin:false,application:null,applicationReady:false,applications:[],products:[],error:'',publicError:'',fromCache:true};let stops=[],generation=0,adminLimit=25;
+ const state={ready:false,user:null,isAdmin:false,application:null,applicationReady:false,applications:[],products:[],listLimit:25,error:'',publicError:'',fromCache:true};let stops=[],generation=0,adminLimit=25;
  const paint=()=>window.renderMerchantSession?.(state);
  const error=e=>e.code==='permission-denied'?'申请服务权限尚未就绪，请稍后重试。':e.code==='unavailable'?'网络连接失败，请检查网络后重试。':e.message||'申请服务暂时无法连接。';
  function subscriptions(){stops.forEach(f=>f());stops=[];const revision=++generation;state.application=null;state.applicationReady=false;state.applications=[];state.products=[];state.error='';state.fromCache=true;paint();const slug=window.supportSlug();if(!verified(auth.currentUser))return;
   if(slug==='user/seller/apply')stops.push(onSnapshot(doc(db,'merchantApplications',auth.currentUser.uid),{includeMetadataChanges:true},snap=>{if(revision!==generation)return;state.application=snap.exists()?{id:snap.id,...snap.data()}:null;state.applicationReady=!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites;state.fromCache=snap.metadata.fromCache||snap.metadata.hasPendingWrites;paint()},e=>{if(revision!==generation)return;state.error=error(e);state.applicationReady=false;paint()}));
   if(slug==='admin/merchants'&&state.isAdmin){stops.push(onSnapshot(query(collection(db,'merchantApplications'),orderBy('submittedAt','desc'),limit(adminLimit)),{includeMetadataChanges:true},snap=>{if(revision!==generation)return;state.applications=snap.docs.map(d=>({id:d.id,...d.data()}));state.applicationReady=!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites;state.fromCache=snap.metadata.fromCache||snap.metadata.hasPendingWrites;paint()},e=>{if(revision!==generation)return;state.error=error(e);paint()}));stops.push(onSnapshot(collection(db,'publicProducts'),{includeMetadataChanges:true},snap=>{if(revision!==generation)return;state.products=snap.docs.map(d=>({id:d.id,...d.data()}));paint()},e=>{if(revision!==generation)return;state.error=error(e);paint()}))}
  }
- window.mallMerchantMore=()=>{adminLimit+=25;subscriptions()};
+ window.mallMerchantMore=()=>{adminLimit+=25;state.listLimit=adminLimit;subscriptions()};
  onIdTokenChanged(auth,u=>{state.ready=true;state.user=u?{uid:u.uid,email:u.email,emailVerified:u.emailVerified}:null;state.isAdmin=verified(u)&&u.uid===MERCHANT_ADMIN_UID;subscriptions();window.addMerchantAccountLinks?.(state.isAdmin)});
  window.addEventListener('mall-account-painted',()=>window.addMerchantAccountLinks?.(state.isAdmin));
  window.addEventListener('offline',()=>{state.applicationReady=false;state.fromCache=true;paint()});
