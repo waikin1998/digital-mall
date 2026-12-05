@@ -122,18 +122,94 @@ service cloud.firestore {
     }
     function publicProductValid(p,uid) {
       let a=getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data;
-      return p.keys().hasOnly(['merchantId','merchantName','merchantAvatarUrl','applicationRevision','product','published','sponsorLeft','sponsorRight','createdAt','updatedAt'])
+      return p.keys().hasOnly(['merchantId','merchantName','merchantAvatarUrl','applicationRevision','product','inventoryMode','published','sponsorLeft','sponsorRight','createdAt','updatedAt'])
         && p.merchantId==uid && p.merchantName==a.merchant.name && p.get('merchantAvatarUrl','')==a.merchant.get('avatarUrl','') && p.applicationRevision==a.revision && p.product.diff(a.product).affectedKeys().hasOnly(['stock']) && p.product.stock==getAfter(/databases/$(database)/documents/merchantInventories/$(uid)/versions/$(string(a.revision))).data.count
         && a.status=='approved' && getAfter(/databases/$(database)/documents/merchantAccounts/$(uid)).data.status=='approved'
         && p.published is bool && p.sponsorLeft is bool && p.sponsorRight is bool
         && (p.published || (!p.sponsorLeft && !p.sponsorRight));
     }
+    function approvedMerchant(uid) {
+      return owner(uid) && get(/databases/$(database)/documents/merchantAccounts/$(uid)).data.status=='approved';
+    }
+    function managedProductValid(p,id) {
+      let m=get(/databases/$(database)/documents/merchantAccounts/$(p.merchantId)).data;
+      let v=getAfter(/databases/$(database)/documents/productInventories/$(id)).data;
+      return p.keys().hasOnly(['merchantId','merchantName','merchantAvatarUrl','applicationRevision','product','inventoryMode','published','sponsorLeft','sponsorRight','createdAt','updatedAt'])
+        && m.status=='approved' && p.merchantName==m.name && p.get('merchantAvatarUrl','')==m.get('avatarUrl','')
+        && p.applicationRevision==m.applicationRevision && p.inventoryMode=='managed' && productValid(p.product)
+        && v.merchantId==p.merchantId && v.count==p.product.stock
+        && p.published is bool && p.sponsorLeft is bool && p.sponsorRight is bool
+        && (p.published || (!p.sponsorLeft && !p.sponsorRight));
+    }
+    function productStockValid(v,id) {
+      let p=getAfter(/databases/$(database)/documents/publicProducts/$(id)).data;
+      return v.keys().hasOnly(['merchantId','items','seen','count','revision','createdAt','updatedAt'])
+        && approvedMerchant(v.merchantId) && p.merchantId==v.merchantId && p.inventoryMode=='managed'
+        && v.items is map && v.seen is map && v.count==v.items.size() && v.count<=999999
+        && v.seen.keys().hasAll(v.items.keys()) && v.revision is int && v.revision>0
+        && p.product.stock==v.count && v.updatedAt==request.time;
+    }
+    function preservesOriginalStock(v,id) {
+      let p=get(/databases/$(database)/documents/publicProducts/$(id)).data;
+      let old=get(/databases/$(database)/documents/merchantInventories/$(p.merchantId)/versions/$(string(p.applicationRevision))).data;
+      return p.get('inventoryMode','legacy')=='legacy'
+        && v.items.diff(old.items).removedKeys().size()==0 && v.items.diff(old.items).changedKeys().size()==0
+        && v.seen.keys().hasAll(old.get('seen',{}).keys()) && !v.items.diff(old.items).addedKeys().hasAny(old.get('seen',{}).keys());
+    }
+    match /productInventories/{id} {
+      allow get: if administrator() || (resource==null && request.auth!=null && request.auth.token.email_verified==true) || owner(resource.data.merchantId);
+      allow list,delete: if false;
+      allow create: if productStockValid(request.resource.data,id)
+        && request.resource.data.revision==1 && request.resource.data.createdAt==request.time
+        && (!exists(/databases/$(database)/documents/publicProducts/$(id)) || preservesOriginalStock(request.resource.data,id));
+      allow update: if productStockValid(request.resource.data,id)
+        && request.resource.data.merchantId==resource.data.merchantId && request.resource.data.createdAt==resource.data.createdAt
+        && request.resource.data.revision==resource.data.revision+1
+        && request.resource.data.items.diff(resource.data.items).removedKeys().size()==0
+        && request.resource.data.items.diff(resource.data.items).changedKeys().size()==0
+        && request.resource.data.seen.diff(resource.data.seen).removedKeys().size()==0
+        && request.resource.data.seen.diff(resource.data.seen).changedKeys().size()==0
+        && !request.resource.data.items.diff(resource.data.items).addedKeys().hasAny(resource.data.seen.keys());
+    }
     match /publicProducts/{uid} {
-      allow get,list: if resource.data.published==true || administrator();
-      allow create: if administrator() && publicProductValid(request.resource.data,uid) && request.resource.data.createdAt==request.time && request.resource.data.updatedAt==request.time;
-      allow update: if administrator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published','sponsorLeft','sponsorRight','updatedAt'])
-        && publicProductValid(request.resource.data,uid) && request.resource.data.updatedAt==request.time;
+      allow get: if resource==null && request.auth!=null && request.auth.token.email_verified==true;
+      allow get,list: if resource.data.published==true || administrator() || owner(resource.data.merchantId);
+      allow create: if (administrator() && publicProductValid(request.resource.data,uid)
+          && request.resource.data.get('inventoryMode','legacy')=='legacy'
+          && request.resource.data.createdAt==request.time && request.resource.data.updatedAt==request.time)
+        || (approvedMerchant(request.resource.data.merchantId) && managedProductValid(request.resource.data,uid)
+          && request.resource.data.published==false && request.resource.data.sponsorLeft==false && request.resource.data.sponsorRight==false
+          && request.resource.data.createdAt==request.time && request.resource.data.updatedAt==request.time);
+      allow update: if (administrator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published','sponsorLeft','sponsorRight','updatedAt'])
+          && (request.resource.data.get('inventoryMode','legacy')=='managed'?managedProductValid(request.resource.data,uid):publicProductValid(request.resource.data,uid))
+          && request.resource.data.updatedAt==request.time)
+        || (approvedMerchant(resource.data.merchantId) && managedProductValid(request.resource.data,uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['product','inventoryMode','updatedAt'])
+          && request.resource.data.updatedAt==request.time);
       allow delete: if false;
+    }
+    match /userFavorites/{uid}/products/{productId} {
+      allow get,list,delete: if owner(uid);
+      allow create: if owner(uid) && request.resource.data.keys().hasOnly(['productId','createdAt'])
+        && request.resource.data.productId==productId && request.resource.data.createdAt==request.time
+        && get(/databases/$(database)/documents/publicProducts/$(productId)).data.published==true;
+      allow update: if false;
+    }
+    match /purchaseRequests/{id} {
+      allow get: if resource==null && request.auth!=null && request.auth.token.email_verified==true;
+      allow get,list: if administrator() || owner(resource.data.buyerUid);
+      allow create: if owner(request.resource.data.buyerUid)
+        && request.resource.data.keys().hasOnly(['buyerUid','merchantId','productId','productTitle','quantity','unitPriceCents','totalCents','currency','status','createdAt'])
+        && request.resource.data.status=='pending' && request.resource.data.createdAt==request.time && request.resource.data.currency=='USD'
+        && request.resource.data.quantity is int && request.resource.data.quantity>=1 && request.resource.data.quantity<=1000
+        && get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.published==true
+        && request.resource.data.merchantId==get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.merchantId
+        && request.resource.data.productTitle==get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.product.title
+        && request.resource.data.unitPriceCents==get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.product.priceCents
+        && request.resource.data.quantity<=get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.product.stock
+        && request.resource.data.totalCents==request.resource.data.quantity*request.resource.data.unitPriceCents
+        && get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balanceCents>=request.resource.data.totalCents;
+      allow update,delete: if false;
     }
     match /productPurchaseRecords/{productId}/records/{orderId} {
       allow read: if get(/databases/$(database)/documents/publicProducts/$(productId)).data.published==true || administrator();
