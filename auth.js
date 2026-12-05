@@ -1,3 +1,4 @@
+import {createCheckoutClient} from './checkout-backend.js?v=20261206checkout1';
 import {initUserAdminBackend} from './user-admin-backend.js?v=20261206income2';
 import {initMerchantBackend} from './merchant-backend.js?v=20261206income2';
 // Firebase web configuration is public. Database permissions enforce account isolation.
@@ -8,6 +9,7 @@ const app=initializeApp({apiKey:'AIzaSyCeqS4zv3cD8Eky-TCIy-yovcdCHoPFUHs',authDo
 const auth=getAuth(app),db=getFirestore(app),provider=new GoogleAuthProvider();
 initMerchantBackend({db,auth});
 initUserAdminBackend({db,auth});
+window.mallCheckoutApi=createCheckoutClient(auth);
 provider.setCustomParameters({prompt:'select_account'});auth.languageCode='zh-CN';
 let user=null,wallet=null,ledger=[],stops=[],busy=false,problem='',notice='',walletReady=false,ledgerReady=false,identityReady=false,revision=0,mode='login',remember=false;
 const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
