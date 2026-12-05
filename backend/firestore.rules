@@ -37,10 +37,11 @@ service cloud.firestore {
         && p.afterSales.policyVersion==1 && p.afterSales.enabled is bool
         && ((p.afterSales.enabled==false && p.afterSales.hours==null) || (p.afterSales.enabled==true && p.afterSales.hours is int && p.afterSales.hours>=1 && p.afterSales.hours<=24));
     }
+    function avatarValid(v) { return v is string && (v=='' || (v.size()<=80000 && v.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+'))); }
     function applicationValid(a,uid) {
       return a.keys().hasOnly(['uid','email','merchant','product','status','revision','createdAt','submittedAt','reviewedAt','reviewedBy','reviewNote'])
-        && a.uid==uid && bounded(a.email,254) && a.merchant is map && a.merchant.keys().hasOnly(['name'])
-        && bounded(a.merchant.name,80) && a.merchant.name.size()>0 && productValid(a.product)
+        && a.uid==uid && bounded(a.email,254) && a.merchant is map && a.merchant.keys().hasOnly(['name','avatarUrl'])
+        && avatarValid(a.merchant.get('avatarUrl','')) && bounded(a.merchant.name,80) && a.merchant.name.size()>0 && productValid(a.product)
         && a.revision is int && a.revision>0 && a.createdAt is timestamp && a.submittedAt is timestamp;
     }
     function pendingApplication(a,uid) {
@@ -101,18 +102,28 @@ service cloud.firestore {
     match /merchantAccounts/{uid} {
       allow get: if owner(uid) || administrator();
       allow list: if administrator();
-      allow create: if administrator() && request.resource.data.keys().hasOnly(['uid','name','status','applicationRevision','approvedAt','approvedBy'])
+      allow create: if administrator() && request.resource.data.keys().hasOnly(['uid','name','avatarUrl','status','applicationRevision','approvedAt','approvedBy'])
         && request.resource.data.uid==uid && request.resource.data.status=='approved' && request.resource.data.approvedAt==request.time
         && request.resource.data.approvedBy==request.auth.uid
         && getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.status=='approved'
         && request.resource.data.name==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.name
+        && request.resource.data.get('avatarUrl','')==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.get('avatarUrl','')
         && request.resource.data.applicationRevision==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.revision;
+      allow update,delete: if false;
+    }
+    match /publicMerchants/{uid} {
+      allow get,list: if true;
+      allow create: if administrator() && request.resource.data.keys().hasOnly(['merchantId','name','avatarUrl','createdAt'])
+        && request.resource.data.merchantId==uid && request.resource.data.createdAt==request.time
+        && getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.status=='approved'
+        && request.resource.data.name==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.name
+        && request.resource.data.avatarUrl==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.get('avatarUrl','');
       allow update,delete: if false;
     }
     function publicProductValid(p,uid) {
       let a=getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data;
-      return p.keys().hasOnly(['merchantId','merchantName','applicationRevision','product','published','sponsorLeft','sponsorRight','createdAt','updatedAt'])
-        && p.merchantId==uid && p.merchantName==a.merchant.name && p.applicationRevision==a.revision && p.product.diff(a.product).affectedKeys().hasOnly(['stock']) && p.product.stock==getAfter(/databases/$(database)/documents/merchantInventories/$(uid)/versions/$(string(a.revision))).data.count
+      return p.keys().hasOnly(['merchantId','merchantName','merchantAvatarUrl','applicationRevision','product','published','sponsorLeft','sponsorRight','createdAt','updatedAt'])
+        && p.merchantId==uid && p.merchantName==a.merchant.name && p.get('merchantAvatarUrl','')==a.merchant.get('avatarUrl','') && p.applicationRevision==a.revision && p.product.diff(a.product).affectedKeys().hasOnly(['stock']) && p.product.stock==getAfter(/databases/$(database)/documents/merchantInventories/$(uid)/versions/$(string(a.revision))).data.count
         && a.status=='approved' && getAfter(/databases/$(database)/documents/merchantAccounts/$(uid)).data.status=='approved'
         && p.published is bool && p.sponsorLeft is bool && p.sponsorRight is bool
         && (p.published || (!p.sponsorLeft && !p.sponsorRight));

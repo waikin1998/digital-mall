@@ -1,4 +1,4 @@
-import {initMerchantBackend} from './merchant-backend.js?v=20261206stock1';
+import {initMerchantBackend} from './merchant-backend.js?v=20261206avatar1';
 // Firebase web configuration is public. Database permissions enforce account isolation.
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import {getAuth,GoogleAuthProvider,signInWithPopup,onAuthStateChanged,signOut,createUserWithEmailAndPassword,signInWithEmailAndPassword,sendPasswordResetEmail,sendEmailVerification,setPersistence,browserLocalPersistence,browserSessionPersistence,reload,updateProfile} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
