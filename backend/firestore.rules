@@ -248,18 +248,11 @@ service cloud.firestore {
     match /purchaseRequests/{id} {
       allow get: if resource==null && request.auth!=null && request.auth.token.email_verified==true;
       allow get,list: if administrator() || owner(resource.data.buyerUid);
-      allow create: if owner(request.resource.data.buyerUid)
-        && request.resource.data.keys().hasOnly(['buyerUid','merchantId','productId','productTitle','quantity','unitPriceCents','totalCents','currency','status','createdAt'])
-        && request.resource.data.status=='pending' && request.resource.data.createdAt==request.time && request.resource.data.currency=='USD'
-        && request.resource.data.quantity is int && request.resource.data.quantity>=1 && request.resource.data.quantity<=1000
-        && get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.published==true
-        && request.resource.data.merchantId==get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.merchantId
-        && request.resource.data.productTitle==get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.product.title
-        && request.resource.data.unitPriceCents==get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.product.priceCents
-        && request.resource.data.quantity<=get(/databases/$(database)/documents/publicProducts/$(request.resource.data.productId)).data.product.stock
-        && request.resource.data.totalCents==request.resource.data.quantity*request.resource.data.unitPriceCents
-        && get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balanceCents>=request.resource.data.totalCents;
-      allow update,delete: if false;
+      // Legacy requests remain readable; all new purchases use authenticated atomic checkout.
+      allow create: if false;
+      allow update: if owner(resource.data.buyerUid) && resource.data.status=='pending' && request.resource.data.status=='cancelled'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']) && request.resource.data.updatedAt==request.time;
+      allow delete: if false;
     }
     match /productPurchaseRecords/{productId}/records/{orderId} {
       allow read: if get(/databases/$(database)/documents/publicProducts/$(productId)).data.published==true || administrator();

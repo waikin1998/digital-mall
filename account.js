@@ -8,7 +8,7 @@ const ACCOUNT_GROUPS=[
 ];
 let accountViewState={identityReady:false,user:null,walletReady:false,ledgerReady:false,wallet:null,ledger:[],problem:''};
 const accountUsd=n=>Number.isSafeInteger(n)?(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'}):'—';
-const accountTime=t=>t?.toDate?t.toDate().toLocaleString('zh-CN'):t?new Date(t).toLocaleString('zh-CN'):'—';
+const accountTime=t=>t?(t?.toDate?t.toDate():new Date(t)).toLocaleString('zh-CN',{timeZone:'Asia/Ho_Chi_Minh',hour12:false}):'—';
 const accountName=u=>u?.displayName||u?.email?.split('@')[0]||'我的账户';
 function accountLinks(items,active=''){return items.map(([label,path,code,color])=>`<a href="${routeUrl(path)}" class="${active===path?'selected':''}"><span style="color:${color}">${fa(code)}</span>${label}</a>`).join('')}
 function renderAccountMenu(state){const box=document.getElementById('accountMenu');if(!box)return;const u=state.user;if(!u){box.hidden=true;box.innerHTML='';return}box.innerHTML=`<a class="account-menu-hero" href="${routeUrl('user/dashboard')}"><span class="account-menu-avatar">${fa('f007')}</span><strong>${esc(accountName(u))}</strong><span class="account-menu-crown" aria-hidden="true">♔</span></a>${ACCOUNT_GROUPS.map(([title,items])=>`<div class="account-menu-group"><h3>${title}</h3><div>${accountLinks(items,supportSlug())}</div></div>`).join('')}<div class="account-menu-bottom"><a href="${ROOT}">${fa('f015')} 回到首页</a><button type="button" onclick="mallSignOut()">${fa('f2f5')} 退出登录</button></div>`}
