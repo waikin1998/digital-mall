@@ -3,8 +3,10 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function owner(uid) { return request.auth != null && request.auth.uid == uid && request.auth.token.email_verified == true; }
     match /wallets/{uid} {
-      allow get: if owner(uid);
-      allow list, update, delete: if false;
+      allow get: if owner(uid) || administrator();
+      allow list: if administrator();
+      allow update: if walletAdjustment(request.resource.data,resource.data,uid);
+      allow delete: if false;
       // An authenticated customer can initialize exactly one zero wallet. All money mutations use the private admin backend.
       allow create: if owner(uid)
         && request.resource.data.keys().hasOnly(['uid','email','currency','balanceCents','totalCreditCents','totalDebitCents','totalRefundCents','lastEntryId','createdAt','updatedAt'])
@@ -19,10 +21,53 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
       match /entries/{entry} {
-        allow read: if owner(uid);
-        allow write: if false;
+        allow read: if owner(uid) || administrator();
+        allow create: if walletAdjustment(getAfter(/databases/$(database)/documents/wallets/$(uid)).data,get(/databases/$(database)/documents/wallets/$(uid)).data,uid) && entry==getAfter(/databases/$(database)/documents/wallets/$(uid)).data.lastEntryId;
+        allow update,delete: if false;
       }
     }
+    function validWallet(w,uid) {
+      return w.keys().hasOnly(['uid','email','currency','balanceCents','totalCreditCents','totalDebitCents','totalRefundCents','lastEntryId','createdAt','updatedAt'])
+        && w.uid==uid && w.email is string && w.currency=='USD'
+        && w.balanceCents is int && w.balanceCents>=0 && w.totalCreditCents is int && w.totalCreditCents>=0
+        && w.totalDebitCents is int && w.totalDebitCents>=0 && w.totalRefundCents is int && w.totalRefundCents>=0
+        && w.balanceCents==w.totalCreditCents-w.totalDebitCents-w.totalRefundCents;
+    }
+    function walletAdjustment(w,old,uid) {
+      let id=w.lastEntryId;
+      let e=getAfter(/databases/$(database)/documents/wallets/$(uid)/entries/$(id)).data;
+      let p=getAfter(/databases/$(database)/documents/paymentRefs/$(id)).data;
+      return administrator() && validWallet(old,uid) && validWallet(w,uid)
+        && w.diff(old).affectedKeys().hasOnly(['balanceCents','totalCreditCents','totalDebitCents','lastEntryId','updatedAt'])
+        && w.updatedAt==request.time && id is string && id.matches('[a-f0-9]{64}')
+        && !exists(/databases/$(database)/documents/paymentRefs/$(id)) && !exists(/databases/$(database)/documents/wallets/$(uid)/entries/$(id))
+        && e.uid==uid && e.entryId==id && e.email==w.email && e.currency=='USD' && e.type in ['credit','debit']
+        && e.amountCents is int && e.amountCents>0 && e.amountCents<=999999999
+        && e.beforeCents==old.balanceCents && e.afterCents==w.balanceCents
+        && e.keys().hasOnly(['entryId','uid','email','type','currency','amountCents','beforeCents','afterCents','reference','orderId','note','status','createdAt','operatorUid','source'])
+        && e.reference is string && e.reference.size()>0 && e.reference.size()<=200 && e.note is string && e.note.size()>0 && e.note.size()<=300
+        && e.orderId=='' && e.status=='posted' && e.createdAt==request.time && e.operatorUid==request.auth.uid && e.source=='owner_console'
+        && p.keys().hasOnly(['uid','type','amountCents','entryId']) && p.uid==uid && p.type==e.type && p.amountCents==e.amountCents && p.entryId==id
+        && ((e.type=='credit' && w.balanceCents==old.balanceCents+e.amountCents && w.totalCreditCents==old.totalCreditCents+e.amountCents && w.totalDebitCents==old.totalDebitCents)
+          || (e.type=='debit' && w.balanceCents==old.balanceCents-e.amountCents && w.totalDebitCents==old.totalDebitCents+e.amountCents && w.totalCreditCents==old.totalCreditCents));
+    }
+    match /paymentRefs/{id} {
+      allow get: if administrator();
+      allow list,update,delete: if false;
+      allow create: if administrator() && request.resource.data.uid is string
+        && walletAdjustment(getAfter(/databases/$(database)/documents/wallets/$(request.resource.data.uid)).data,get(/databases/$(database)/documents/wallets/$(request.resource.data.uid)).data,request.resource.data.uid);
+    }
+    match /userProfiles/{uid} {
+      allow get: if request.auth!=null && request.auth.uid==uid || administrator();
+      allow list: if administrator();
+      allow create,update: if request.auth!=null && request.auth.uid==uid
+        && request.resource.data.keys().hasOnly(['uid','email','displayName','photoURL','updatedAt'])
+        && request.resource.data.uid==uid && request.resource.data.email==request.auth.token.email
+        && bounded(request.resource.data.displayName,100) && bounded(request.resource.data.photoURL,2048)
+        && request.resource.data.updatedAt==request.time;
+      allow delete: if false;
+    }
+
     function administrator() { return request.auth != null && request.auth.token.email_verified == true && request.auth.uid == 'Jhxd2XpkKXQcnlRYz0MX4g2ifu32'; }
     function bounded(s, n) { return s is string && s.size() <= n; }
     function productValid(p) {
@@ -109,7 +154,10 @@ service cloud.firestore {
         && request.resource.data.name==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.name
         && request.resource.data.get('avatarUrl','')==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.get('avatarUrl','')
         && request.resource.data.applicationRevision==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.revision;
-      allow update,delete: if false;
+      allow update: if administrator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['approved','disabled']
+        && getAfter(/databases/$(database)/documents/publicMerchants/$(uid)).data.active==(request.resource.data.status=='approved');
+      allow delete: if false;
     }
     match /publicMerchants/{uid} {
       allow get,list: if true;
@@ -118,7 +166,9 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.status=='approved'
         && request.resource.data.name==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.name
         && request.resource.data.avatarUrl==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.get('avatarUrl','');
-      allow update,delete: if false;
+      allow update: if administrator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active'])
+        && request.resource.data.active is bool && request.resource.data.active==(getAfter(/databases/$(database)/documents/merchantAccounts/$(uid)).data.status=='approved');
+      allow delete: if false;
     }
     function publicProductValid(p,uid) {
       let a=getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data;
@@ -178,7 +228,7 @@ service cloud.firestore {
           && request.resource.data.get('inventoryMode','legacy')=='legacy'
           && request.resource.data.createdAt==request.time && request.resource.data.updatedAt==request.time)
         || (approvedMerchant(request.resource.data.merchantId) && managedProductValid(request.resource.data,uid)
-          && request.resource.data.published==false && request.resource.data.sponsorLeft==false && request.resource.data.sponsorRight==false
+          && request.resource.data.published==true && request.resource.data.sponsorLeft==false && request.resource.data.sponsorRight==false
           && request.resource.data.createdAt==request.time && request.resource.data.updatedAt==request.time);
       allow update: if (administrator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published','sponsorLeft','sponsorRight','updatedAt'])
           && (request.resource.data.get('inventoryMode','legacy')=='managed'?managedProductValid(request.resource.data,uid):publicProductValid(request.resource.data,uid))
@@ -219,6 +269,150 @@ service cloud.firestore {
       allow get,list: if request.auth != null && request.auth.token.email_verified==true && (resource.data.buyerUid==request.auth.uid || administrator());
       allow write: if false;
     }
+    function incomeValid(a,uid) {
+      return a.keys().hasOnly(['merchantId','merchantName','currency','totalGrossCents','totalFeeCents','totalNetCents','balanceCents','withdrawalHeldCents','totalWithdrawnCents','totalSponsorSpentCents','lastRevenueId','lastWithdrawalId','lastSponsorId','createdAt','updatedAt'])
+        && a.merchantId==uid && a.currency=='USD' && bounded(a.merchantName,80)
+        && a.totalGrossCents is int && a.totalGrossCents>=0 && a.totalFeeCents is int && a.totalFeeCents>=0
+        && a.totalNetCents is int && a.totalNetCents>=0 && a.balanceCents is int && a.balanceCents>=0
+        && a.withdrawalHeldCents is int && a.withdrawalHeldCents>=0 && a.totalWithdrawnCents is int && a.totalWithdrawnCents>=0
+        && a.totalSponsorSpentCents is int && a.totalSponsorSpentCents>=0
+        && a.totalGrossCents-a.totalFeeCents==a.totalNetCents
+        && a.balanceCents+a.withdrawalHeldCents+a.totalWithdrawnCents+a.totalSponsorSpentCents==a.totalNetCents
+        && bounded(a.lastRevenueId,80) && bounded(a.lastWithdrawalId,80) && bounded(a.lastSponsorId,80)
+        && a.createdAt is timestamp && a.updatedAt==request.time;
+    }
+    function zeroIncome(a,uid) { return incomeValid(a,uid) && a.totalGrossCents==0 && a.totalFeeCents==0 && a.totalNetCents==0 && a.balanceCents==0 && a.withdrawalHeldCents==0 && a.totalWithdrawnCents==0 && a.totalSponsorSpentCents==0 && a.lastRevenueId=='' && a.lastWithdrawalId=='' && a.lastSponsorId=='' && a.createdAt==request.time; }
+    function incomeReserve(a,old,uid) {
+      let w=getAfter(/databases/$(database)/documents/merchantWithdrawals/$(a.lastWithdrawalId)).data;
+      return owner(uid) && !exists(/databases/$(database)/documents/merchantWithdrawals/$(a.lastWithdrawalId))
+        && w.merchantId==uid && w.status=='pending' && w.createdAt==request.time && w.amountCents>=2000
+        && a.diff(old).affectedKeys().hasOnly(['balanceCents','withdrawalHeldCents','lastWithdrawalId','updatedAt'])
+        && a.balanceCents==old.balanceCents-w.amountCents && a.withdrawalHeldCents==old.withdrawalHeldCents+w.amountCents;
+    }
+    function incomeRelease(a,old,uid) {
+      let before=get(/databases/$(database)/documents/merchantWithdrawals/$(a.lastWithdrawalId)).data;
+      let after=getAfter(/databases/$(database)/documents/merchantWithdrawals/$(a.lastWithdrawalId)).data;
+      return before.merchantId==uid && before.amountCents==after.amountCents && after.updatedAt==request.time
+        && ((owner(uid)&&before.status=='pending'&&after.status=='cancelled') || (administrator()&&before.status in ['pending','approved']&&after.status=='rejected'))
+        && a.diff(old).affectedKeys().hasOnly(['balanceCents','withdrawalHeldCents','lastWithdrawalId','updatedAt'])
+        && a.balanceCents==old.balanceCents+before.amountCents && a.withdrawalHeldCents==old.withdrawalHeldCents-before.amountCents;
+    }
+    function incomePaid(a,old,uid) {
+      let before=get(/databases/$(database)/documents/merchantWithdrawals/$(a.lastWithdrawalId)).data;
+      let after=getAfter(/databases/$(database)/documents/merchantWithdrawals/$(a.lastWithdrawalId)).data;
+      return administrator() && before.merchantId==uid && before.status=='approved' && after.status=='paid'
+        && before.amountCents==after.amountCents && after.paidAt==request.time && after.paymentConfirmed==true
+        && a.diff(old).affectedKeys().hasOnly(['withdrawalHeldCents','totalWithdrawnCents','lastWithdrawalId','updatedAt'])
+        && a.withdrawalHeldCents==old.withdrawalHeldCents-before.amountCents && a.totalWithdrawnCents==old.totalWithdrawnCents+before.amountCents;
+    }
+    function sponsorPrice(days) { return days==10?500:days==20?800:days==30?1000:0; }
+    function incomeSponsor(a,old,uid) {
+      let c=getAfter(/databases/$(database)/documents/merchantSponsorships/$(a.lastSponsorId)).data;
+      return owner(uid) && !exists(/databases/$(database)/documents/merchantSponsorships/$(a.lastSponsorId))
+        && c.merchantId==uid && c.createdAt==request.time && c.amountCents==sponsorPrice(c.days) && c.amountCents>0
+        && a.diff(old).affectedKeys().hasOnly(['balanceCents','totalSponsorSpentCents','lastSponsorId','updatedAt'])
+        && a.balanceCents==old.balanceCents-c.amountCents && a.totalSponsorSpentCents==old.totalSponsorSpentCents+c.amountCents;
+    }
+    match /merchantIncomeAccounts/{uid} {
+      allow get: if owner(uid) || administrator();
+      allow list: if administrator();
+      allow delete: if false;
+      allow create: if administrator() && zeroIncome(request.resource.data,uid)
+        && getAfter(/databases/$(database)/documents/merchantAccounts/$(uid)).data.status=='approved'
+        && getAfter(/databases/$(database)/documents/merchantAccounts/$(uid)).data.approvedAt==request.time;
+      allow update: if incomeValid(request.resource.data,uid) && request.resource.data.createdAt==resource.data.createdAt
+        && ((request.resource.data.withdrawalHeldCents>resource.data.withdrawalHeldCents && incomeReserve(request.resource.data,resource.data,uid))
+          || (request.resource.data.balanceCents>resource.data.balanceCents && incomeRelease(request.resource.data,resource.data,uid))
+          || (request.resource.data.totalWithdrawnCents>resource.data.totalWithdrawnCents && incomePaid(request.resource.data,resource.data,uid))
+          || (request.resource.data.totalSponsorSpentCents>resource.data.totalSponsorSpentCents && incomeSponsor(request.resource.data,resource.data,uid)));
+    }
+    match /merchantRevenue/{id} { allow get,list: if administrator() || owner(resource.data.merchantId); allow write: if false; }
+    match /merchantIncomeStatus/{id} { allow get: if request.auth!=null && request.auth.token.email_verified==true; allow list,write: if false; }
+    function withdrawalValid(w) {
+      return w.keys().hasOnly(['merchantId','merchantName','currency','amountCents','method','details','status','createdAt','updatedAt','reviewedAt','reviewedBy','reviewNote','paidAt','payoutReference','paymentConfirmed','handledBy'])
+        && w.currency=='USD' && w.amountCents is int && w.amountCents>=2000 && bounded(w.merchantName,80)
+        && w.method in ['usdt_trc20','bank','other'] && bounded(w.details,1000) && w.details.size()>0
+        && (w.method!='usdt_trc20' || w.details.matches('T[1-9A-HJ-NP-Za-km-z]{33}'))
+        && w.createdAt is timestamp && w.updatedAt==request.time && bounded(w.reviewedBy,128) && bounded(w.reviewNote,1000)
+        && bounded(w.payoutReference,200) && bounded(w.handledBy,128) && w.paymentConfirmed is bool;
+    }
+    function withdrawalReserved(w,id) {
+      let before=get(/databases/$(database)/documents/merchantIncomeAccounts/$(w.merchantId)).data;
+      let after=getAfter(/databases/$(database)/documents/merchantIncomeAccounts/$(w.merchantId)).data;
+      return after.lastWithdrawalId==id && before.balanceCents>=w.amountCents && after.balanceCents==before.balanceCents-w.amountCents && after.withdrawalHeldCents==before.withdrawalHeldCents+w.amountCents;
+    }
+    function withdrawalReturned(w,id) {
+      let before=get(/databases/$(database)/documents/merchantIncomeAccounts/$(w.merchantId)).data;
+      let after=getAfter(/databases/$(database)/documents/merchantIncomeAccounts/$(w.merchantId)).data;
+      return after.lastWithdrawalId==id && after.balanceCents==before.balanceCents+w.amountCents && after.withdrawalHeldCents==before.withdrawalHeldCents-w.amountCents;
+    }
+    function withdrawalPaid(w,id) {
+      let before=get(/databases/$(database)/documents/merchantIncomeAccounts/$(w.merchantId)).data;
+      let after=getAfter(/databases/$(database)/documents/merchantIncomeAccounts/$(w.merchantId)).data;
+      return after.lastWithdrawalId==id && after.withdrawalHeldCents==before.withdrawalHeldCents-w.amountCents && after.totalWithdrawnCents==before.totalWithdrawnCents+w.amountCents;
+    }
+    match /merchantWithdrawals/{id} {
+      allow get: if (resource==null && request.auth!=null && request.auth.token.email_verified==true) || administrator() || owner(resource.data.merchantId);
+      allow list: if administrator() || owner(resource.data.merchantId);
+      allow create: if owner(request.resource.data.merchantId) && get(/databases/$(database)/documents/merchantAccounts/$(request.auth.uid)).data.status in ['approved','disabled'] && withdrawalValid(request.resource.data)
+        && request.resource.data.merchantName==get(/databases/$(database)/documents/merchantAccounts/$(request.auth.uid)).data.name
+        && request.resource.data.status=='pending' && request.resource.data.createdAt==request.time
+        && request.resource.data.reviewedAt==null && request.resource.data.reviewedBy=='' && request.resource.data.reviewNote==''
+        && request.resource.data.paidAt==null && request.resource.data.payoutReference=='' && request.resource.data.paymentConfirmed==false && request.resource.data.handledBy==''
+        && withdrawalReserved(request.resource.data,id);
+      allow update: if withdrawalValid(request.resource.data) && (
+        (owner(resource.data.merchantId) && resource.data.status=='pending' && request.resource.data.status=='cancelled'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']) && withdrawalReturned(resource.data,id))
+        || (administrator() && resource.data.status=='pending' && request.resource.data.status=='approved'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedAt','reviewedBy','reviewNote','updatedAt'])
+          && request.resource.data.reviewedAt==request.time && request.resource.data.reviewedBy==request.auth.uid)
+        || (administrator() && resource.data.status in ['pending','approved'] && request.resource.data.status=='rejected'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedAt','reviewedBy','reviewNote','updatedAt'])
+          && request.resource.data.reviewedAt==request.time && request.resource.data.reviewedBy==request.auth.uid && request.resource.data.reviewNote.size()>0 && withdrawalReturned(resource.data,id))
+        || (administrator() && resource.data.status=='approved' && request.resource.data.status=='paid'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','paidAt','payoutReference','paymentConfirmed','handledBy','updatedAt'])
+          && request.resource.data.paidAt==request.time && request.resource.data.paymentConfirmed==true && request.resource.data.payoutReference.size()>0 && request.resource.data.handledBy==request.auth.uid && withdrawalPaid(resource.data,id)));
+      allow delete: if false;
+    }
+    function sponsorChargeValid(c,id) {
+      let before=get(/databases/$(database)/documents/merchantIncomeAccounts/$(c.merchantId)).data;
+      let after=getAfter(/databases/$(database)/documents/merchantIncomeAccounts/$(c.merchantId)).data;
+      let p=get(/databases/$(database)/documents/publicProducts/$(c.productId)).data;
+      return approvedMerchant(c.merchantId) && c.keys().hasOnly(['merchantId','merchantName','productId','productTitle','days','amountCents','currency','source','createdAt'])
+        && c.days is int && c.days in [10,20,30] && c.amountCents==sponsorPrice(c.days) && c.currency=='USD' && c.source=='merchant_income'
+        && c.createdAt==request.time && p.merchantId==c.merchantId && p.published==true && c.productTitle==p.product.title
+        && c.merchantName==get(/databases/$(database)/documents/merchantAccounts/$(c.merchantId)).data.name
+        && after.lastSponsorId==id && after.balanceCents==before.balanceCents-c.amountCents && after.totalSponsorSpentCents==before.totalSponsorSpentCents+c.amountCents
+        && getAfter(/databases/$(database)/documents/publicSponsorships/$(c.productId)).data.lastCampaignId==id;
+    }
+    match /merchantSponsorships/{id} {
+      allow get: if (resource==null && request.auth!=null && request.auth.token.email_verified==true) || administrator() || owner(resource.data.merchantId);
+      allow list: if administrator() || owner(resource.data.merchantId);
+      allow create: if sponsorChargeValid(request.resource.data,id);
+      allow update,delete: if false;
+    }
+    function slotDuration(p,id,c) {
+      return (!exists(/databases/$(database)/documents/publicSponsorships/$(id)) && p.startsAt==request.time && p.days==c.days)
+        || (exists(/databases/$(database)/documents/publicSponsorships/$(id)) && (
+          (get(/databases/$(database)/documents/publicSponsorships/$(id)).data.startsAt+duration.value(get(/databases/$(database)/documents/publicSponsorships/$(id)).data.days,'d')>request.time
+            && p.startsAt==get(/databases/$(database)/documents/publicSponsorships/$(id)).data.startsAt && p.days==get(/databases/$(database)/documents/publicSponsorships/$(id)).data.days+c.days)
+          || (get(/databases/$(database)/documents/publicSponsorships/$(id)).data.startsAt+duration.value(get(/databases/$(database)/documents/publicSponsorships/$(id)).data.days,'d')<=request.time
+            && p.startsAt==request.time && p.days==c.days)));
+    }
+    match /publicSponsorships/{id} {
+      allow update: if administrator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['enabled','updatedAt']) && request.resource.data.enabled is bool && request.resource.data.updatedAt==request.time;
+      allow get,list: if true;
+      allow create,update: if request.resource.data.keys().hasOnly(['merchantId','productId','sponsorLeft','sponsorRight','startsAt','days','lastCampaignId','enabled','updatedAt'])
+        && approvedMerchant(request.resource.data.merchantId) && request.resource.data.productId==id
+        && request.resource.data.sponsorLeft==true && request.resource.data.sponsorRight==true && request.resource.data.enabled==true
+        && request.resource.data.updatedAt==request.time && request.resource.data.days is int && request.resource.data.days>0
+        && getAfter(/databases/$(database)/documents/merchantSponsorships/$(request.resource.data.lastCampaignId)).data.productId==id
+        && getAfter(/databases/$(database)/documents/merchantSponsorships/$(request.resource.data.lastCampaignId)).data.merchantId==request.auth.uid
+        && getAfter(/databases/$(database)/documents/merchantSponsorships/$(request.resource.data.lastCampaignId)).data.createdAt==request.time
+        && slotDuration(request.resource.data,id,getAfter(/databases/$(database)/documents/merchantSponsorships/$(request.resource.data.lastCampaignId)).data);
+      allow delete: if false;
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

@@ -1,4 +1,5 @@
-import {initMerchantBackend} from './merchant-backend.js?v=20261206manage1';
+import {initUserAdminBackend} from './user-admin-backend.js?v=20261206income2';
+import {initMerchantBackend} from './merchant-backend.js?v=20261206income2';
 // Firebase web configuration is public. Database permissions enforce account isolation.
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import {getAuth,GoogleAuthProvider,signInWithPopup,onAuthStateChanged,signOut,createUserWithEmailAndPassword,signInWithEmailAndPassword,sendPasswordResetEmail,sendEmailVerification,setPersistence,browserLocalPersistence,browserSessionPersistence,reload,updateProfile} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
@@ -6,6 +7,7 @@ import {getFirestore,doc,runTransaction,onSnapshot,serverTimestamp,collection,qu
 const app=initializeApp({apiKey:'AIzaSyCeqS4zv3cD8Eky-TCIy-yovcdCHoPFUHs',authDomain:'bangbang-digital-mall.firebaseapp.com',projectId:'bangbang-digital-mall',storageBucket:'bangbang-digital-mall.firebasestorage.app',messagingSenderId:'1010697156876',appId:'1:1010697156876:web:a83230688449911d47b129'});
 const auth=getAuth(app),db=getFirestore(app),provider=new GoogleAuthProvider();
 initMerchantBackend({db,auth});
+initUserAdminBackend({db,auth});
 provider.setCustomParameters({prompt:'select_account'});auth.languageCode='zh-CN';
 let user=null,wallet=null,ledger=[],stops=[],busy=false,problem='',notice='',walletReady=false,ledgerReady=false,identityReady=false,revision=0,mode='login',remember=false;
 const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -21,6 +23,7 @@ window.mallAccount=()=>{if(user?.emailVerified){const menu=document.getElementBy
 window.mallWallet=()=>{if(user?.emailVerified)location.href='/digital-mall/user/wallet/';else{mode='login';showAccount()}};
 window.mallSignOut=async()=>{try{closeAccountMenu();await signOut(auth);document.getElementById('dialog').close();toast('已退出登录')}catch(e){toast(errorText(e))}};
 window.mallSaveProfile=async name=>{if(!auth.currentUser||!name||name.length>40)throw Error('请输入 1–40 字的显示名称。');try{await updateProfile(auth.currentUser,{displayName:name});user=auth.currentUser;paint()}catch(e){throw Error(errorText(e))}};
+window.mallOwnerResetPassword=async email=>{if(!auth.currentUser?.emailVerified||auth.currentUser.uid!=='Jhxd2XpkKXQcnlRYz0MX4g2ifu32')throw Error('无权操作。');if(!email)throw Error('找不到商家注册邮箱。');await sendPasswordResetEmail(auth,email)};
 window.mallResetPassword=async()=>{if(!auth.currentUser?.email)throw Error('请先登录。');try{await sendPasswordResetEmail(auth,auth.currentUser.email)}catch(e){throw Error(errorText(e))}};
 document.addEventListener('click',e=>{if(!e.target.closest('.account-anchor'))closeAccountMenu()});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeAccountMenu()});
 function passwordField(id,label,placeholder,confirm=false){return `<label class="auth-field" for="${id}">${label}<span class="auth-password"><input id="${id}" name="${confirm?'confirmPassword':'password'}" type="password" autocomplete="${mode==='register'?'new-password':'current-password'}" placeholder="${placeholder}" minlength="${mode==='register'?8:1}" required ${busy?'disabled':''}><button type="button" class="auth-eye" data-password="${id}" aria-label="显示${label}" aria-pressed="false">${eyeMark}</button></span></label>`;}
