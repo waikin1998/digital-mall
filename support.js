@@ -19,6 +19,7 @@ function wireSupportLinks(){document.querySelectorAll('.seller').forEach(a=>{a.h
 function supportShell(title,body,wide=false){document.getElementById('app').innerHTML=`<div class="breadcrumb"><a href="${ROOT}">首页</a><span>〉</span><span>${esc(title)}</span></div><div class="support-page ${wide?'support-wide':''}">${body}</div>`;document.title=title+' · 棒棒账号批发';}
 function faqBlock(rows){return rows.map((x,i)=>`<details class="faq-item" ${i===0?'open':''}><summary>${esc(x[0])}</summary><div>${esc(x[1])}</div></details>`).join('')}
 function renderSupport(){const slug=supportSlug();if(!slug||slug==='categories')return false;
+ if(typeof renderMerchantAdmin==='function'&&renderMerchantAdmin(slug))return true;
  if(slug==='product/details'){renderProductDetail();return true}
  if(slug==='user/seller/apply'){renderMerchantTemplate();return true}
  if(typeof renderAccountShell==='function'&&renderAccountShell(slug))return true;

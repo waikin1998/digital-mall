@@ -23,6 +23,91 @@ service cloud.firestore {
         allow write: if false;
       }
     }
+    function administrator() { return request.auth != null && request.auth.token.email_verified == true && request.auth.uid == 'Jhxd2XpkKXQcnlRYz0MX4g2ifu32'; }
+    function bounded(s, n) { return s is string && s.size() <= n; }
+    function productValid(p) {
+      return p is map && p.keys().hasOnly(['title','category','subcategory','variant','priceCents','currency','stock','imageUrl','description','purchaseNotes','afterSales'])
+        && bounded(p.title,160) && p.title.size()>0 && bounded(p.category,120) && p.category.size()>0
+        && bounded(p.subcategory,160) && bounded(p.variant,200)
+        && p.priceCents is int && p.priceCents>0 && p.priceCents<=999999999 && p.currency=='USD'
+        && p.stock is int && p.stock>=0 && p.stock<=999999
+        && bounded(p.imageUrl,240000) && p.imageUrl.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+')
+        && bounded(p.description,12000) && p.description.size()>0 && bounded(p.purchaseNotes,12000) && p.purchaseNotes.size()>0
+        && p.afterSales is map && p.afterSales.keys().hasOnly(['policyVersion','enabled','hours'])
+        && p.afterSales.policyVersion==1 && p.afterSales.enabled is bool
+        && ((p.afterSales.enabled==false && p.afterSales.hours==null) || (p.afterSales.enabled==true && p.afterSales.hours is int && p.afterSales.hours>=1 && p.afterSales.hours<=24));
+    }
+    function applicationValid(a,uid) {
+      return a.keys().hasOnly(['uid','email','merchant','product','status','revision','createdAt','submittedAt','reviewedAt','reviewedBy','reviewNote'])
+        && a.uid==uid && bounded(a.email,254) && a.merchant is map && a.merchant.keys().hasOnly(['name'])
+        && bounded(a.merchant.name,80) && a.merchant.name.size()>0 && productValid(a.product)
+        && a.revision is int && a.revision>0 && a.createdAt is timestamp && a.submittedAt is timestamp;
+    }
+    function pendingApplication(a,uid) {
+      return owner(uid) && applicationValid(a,uid) && a.email==request.auth.token.email && a.status=='pending'
+        && a.submittedAt==request.time && a.reviewedAt==null && a.reviewedBy=='' && a.reviewNote=='';
+    }
+    function reviewMatches(a,uid) {
+      let rev=string(a.revision);
+      let r=getAfter(/databases/$(database)/documents/merchantApplications/$(uid)/reviews/$(rev)).data;
+      return r.revision==a.revision && r.status==a.status && r.reviewedBy==request.auth.uid && r.reviewNote==a.reviewNote && r.reviewedAt==request.time;
+    }
+    match /merchantApplications/{uid} {
+      allow get: if owner(uid) || administrator();
+      allow list: if administrator();
+      allow create: if pendingApplication(request.resource.data,uid) && request.resource.data.revision==1 && request.resource.data.createdAt==request.time;
+      allow update: if (resource.data.status=='rejected' && pendingApplication(request.resource.data,uid)
+          && request.resource.data.revision==resource.data.revision+1 && request.resource.data.createdAt==resource.data.createdAt)
+        || (administrator() && resource.data.status=='pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedAt','reviewedBy','reviewNote'])
+          && request.resource.data.status in ['approved','rejected'] && request.resource.data.reviewedAt==request.time
+          && request.resource.data.reviewedBy==request.auth.uid && bounded(request.resource.data.reviewNote,1000)
+          && (request.resource.data.status!='rejected' || request.resource.data.reviewNote.size()>0)
+          && reviewMatches(request.resource.data,uid)
+          && (request.resource.data.status!='approved' || getAfter(/databases/$(database)/documents/merchantAccounts/$(uid)).data.applicationRevision==resource.data.revision));
+      allow delete: if false;
+      match /reviews/{revision} {
+        allow read: if owner(uid) || administrator();
+        allow create: if administrator()
+          && request.resource.data.keys().hasOnly(['revision','status','reviewedBy','reviewNote','reviewedAt','merchant','product','submittedAt'])
+          && revision==string(request.resource.data.revision)
+          && get(/databases/$(database)/documents/merchantApplications/$(uid)).data.status=='pending'
+          && request.resource.data.merchant==get(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant
+          && request.resource.data.product==get(/databases/$(database)/documents/merchantApplications/$(uid)).data.product
+          && request.resource.data.submittedAt==get(/databases/$(database)/documents/merchantApplications/$(uid)).data.submittedAt
+          && request.resource.data.status==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.status
+          && request.resource.data.revision==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.revision
+          && request.resource.data.reviewNote==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.reviewNote
+          && request.resource.data.reviewedBy==request.auth.uid && request.resource.data.reviewedAt==request.time;
+        allow update,delete: if false;
+      }
+    }
+    match /merchantAccounts/{uid} {
+      allow get: if owner(uid) || administrator();
+      allow list: if administrator();
+      allow create: if administrator() && request.resource.data.keys().hasOnly(['uid','name','status','applicationRevision','approvedAt','approvedBy'])
+        && request.resource.data.uid==uid && request.resource.data.status=='approved' && request.resource.data.approvedAt==request.time
+        && request.resource.data.approvedBy==request.auth.uid
+        && getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.status=='approved'
+        && request.resource.data.name==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.merchant.name
+        && request.resource.data.applicationRevision==getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.revision;
+      allow update,delete: if false;
+    }
+    function publicProductValid(p,uid) {
+      let a=getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data;
+      return p.keys().hasOnly(['merchantId','merchantName','applicationRevision','product','published','sponsorLeft','sponsorRight','createdAt','updatedAt'])
+        && p.merchantId==uid && p.merchantName==a.merchant.name && p.applicationRevision==a.revision && p.product==a.product
+        && a.status=='approved' && getAfter(/databases/$(database)/documents/merchantAccounts/$(uid)).data.status=='approved'
+        && p.published is bool && p.sponsorLeft is bool && p.sponsorRight is bool
+        && (p.published || (!p.sponsorLeft && !p.sponsorRight));
+    }
+    match /publicProducts/{uid} {
+      allow get,list: if resource.data.published==true || administrator();
+      allow create: if administrator() && publicProductValid(request.resource.data,uid) && request.resource.data.createdAt==request.time && request.resource.data.updatedAt==request.time;
+      allow update: if administrator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published','sponsorLeft','sponsorRight','updatedAt'])
+        && publicProductValid(request.resource.data,uid) && request.resource.data.updatedAt==request.time;
+      allow delete: if false;
+    }
     match /{document=**} { allow read, write: if false; }
   }
 }
