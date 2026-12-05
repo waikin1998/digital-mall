@@ -52,11 +52,27 @@ service cloud.firestore {
       let r=getAfter(/databases/$(database)/documents/merchantApplications/$(uid)/reviews/$(rev)).data;
       return r.revision==a.revision && r.status==a.status && r.reviewedBy==request.auth.uid && r.reviewNote==a.reviewNote && r.reviewedAt==request.time;
     }
+    function inventoryMatches(a,uid) {
+      let rev=string(a.revision);
+      let v=getAfter(/databases/$(database)/documents/merchantInventories/$(uid)/versions/$(rev)).data;
+      return v.uid==uid && v.revision==a.revision && v.count==a.product.stock && v.items.size()==v.count;
+    }
+    match /merchantInventories/{uid}/versions/{revision} {
+      allow get: if owner(uid) || administrator();
+      allow list,update,delete: if false;
+      allow create: if owner(uid) && request.resource.data.keys().hasOnly(['uid','revision','items','count','createdAt'])
+        && request.resource.data.uid==uid && revision==string(request.resource.data.revision)
+        && request.resource.data.items is map
+        && request.resource.data.count==request.resource.data.items.size() && request.resource.data.createdAt==request.time
+        && getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.status=='pending'
+        && getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.revision==request.resource.data.revision
+        && getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data.product.stock==request.resource.data.count;
+    }
     match /merchantApplications/{uid} {
       allow get: if owner(uid) || administrator();
       allow list: if administrator();
-      allow create: if pendingApplication(request.resource.data,uid) && request.resource.data.revision==1 && request.resource.data.createdAt==request.time;
-      allow update: if (resource.data.status=='rejected' && pendingApplication(request.resource.data,uid)
+      allow create: if pendingApplication(request.resource.data,uid) && inventoryMatches(request.resource.data,uid) && request.resource.data.revision==1 && request.resource.data.createdAt==request.time;
+      allow update: if (resource.data.status=='rejected' && pendingApplication(request.resource.data,uid) && inventoryMatches(request.resource.data,uid)
           && request.resource.data.revision==resource.data.revision+1 && request.resource.data.createdAt==resource.data.createdAt)
         || (administrator() && resource.data.status=='pending'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedAt','reviewedBy','reviewNote'])
@@ -96,7 +112,7 @@ service cloud.firestore {
     function publicProductValid(p,uid) {
       let a=getAfter(/databases/$(database)/documents/merchantApplications/$(uid)).data;
       return p.keys().hasOnly(['merchantId','merchantName','applicationRevision','product','published','sponsorLeft','sponsorRight','createdAt','updatedAt'])
-        && p.merchantId==uid && p.merchantName==a.merchant.name && p.applicationRevision==a.revision && p.product==a.product
+        && p.merchantId==uid && p.merchantName==a.merchant.name && p.applicationRevision==a.revision && p.product.diff(a.product).affectedKeys().hasOnly(['stock']) && p.product.stock==getAfter(/databases/$(database)/documents/merchantInventories/$(uid)/versions/$(string(a.revision))).data.count
         && a.status=='approved' && getAfter(/databases/$(database)/documents/merchantAccounts/$(uid)).data.status=='approved'
         && p.published is bool && p.sponsorLeft is bool && p.sponsorRight is bool
         && (p.published || (!p.sponsorLeft && !p.sponsorRight));
@@ -107,6 +123,14 @@ service cloud.firestore {
       allow update: if administrator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published','sponsorLeft','sponsorRight','updatedAt'])
         && publicProductValid(request.resource.data,uid) && request.resource.data.updatedAt==request.time;
       allow delete: if false;
+    }
+    match /productPurchaseRecords/{productId}/records/{orderId} {
+      allow read: if get(/databases/$(database)/documents/publicProducts/$(productId)).data.published==true || administrator();
+      allow write: if false;
+    }
+    match /customerOrders/{orderId} {
+      allow get,list: if request.auth != null && request.auth.token.email_verified==true && (resource.data.buyerUid==request.auth.uid || administrator());
+      allow write: if false;
     }
     match /{document=**} { allow read, write: if false; }
   }
