@@ -1,6 +1,6 @@
 import {initInboxBackend} from './inbox-backend.js?v=20261206inbox1';
 import {initTopupBackend} from './topup-backend.js?v=20261206topup3';
-import {createCheckoutClient} from './checkout-backend.js?v=20261206backup1';
+import {createCheckoutClient} from './checkout-backend.js?v=20261206backup2';
 import {initUserAdminBackend} from './user-admin-backend.js?v=20261206income2';
 import {initMerchantBackend} from './merchant-backend.js?v=20261206orders1';
 // Firebase web configuration is public. Database permissions enforce account isolation.
