@@ -9,7 +9,7 @@ service cloud.firestore {
       allow delete: if false;
       // An authenticated customer can initialize exactly one zero wallet. All money mutations use the private admin backend.
       allow create: if owner(uid)
-        && request.resource.data.keys().hasOnly(['uid','email','currency','balanceCents','totalCreditCents','totalDebitCents','totalRefundCents','lastEntryId','createdAt','updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid','email','currency','balanceCents','totalCreditCents','totalDebitCents','totalRefundCents','lastEntryId','createdAt','updatedAt','totalReturnCents'])
         && request.resource.data.uid == uid
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.currency == 'USD'
@@ -17,6 +17,7 @@ service cloud.firestore {
         && request.resource.data.totalCreditCents == 0
         && request.resource.data.totalDebitCents == 0
         && request.resource.data.totalRefundCents == 0
+        && request.resource.data.get('totalReturnCents',0)==0
         && request.resource.data.lastEntryId == ''
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
@@ -27,11 +28,12 @@ service cloud.firestore {
       }
     }
     function validWallet(w,uid) {
-      return w.keys().hasOnly(['uid','email','currency','balanceCents','totalCreditCents','totalDebitCents','totalRefundCents','lastEntryId','createdAt','updatedAt'])
+      return w.keys().hasOnly(['uid','email','currency','balanceCents','totalCreditCents','totalDebitCents','totalRefundCents','lastEntryId','createdAt','updatedAt','totalReturnCents'])
         && w.uid==uid && w.email is string && w.currency=='USD'
         && w.balanceCents is int && w.balanceCents>=0 && w.totalCreditCents is int && w.totalCreditCents>=0
         && w.totalDebitCents is int && w.totalDebitCents>=0 && w.totalRefundCents is int && w.totalRefundCents>=0
-        && w.balanceCents==w.totalCreditCents-w.totalDebitCents-w.totalRefundCents;
+        && w.get('totalReturnCents',0) is int && w.get('totalReturnCents',0)>=0
+        && w.balanceCents==w.totalCreditCents-w.totalDebitCents-w.totalRefundCents+w.get('totalReturnCents',0);
     }
     function walletAdjustment(w,old,uid) {
       let id=w.lastEntryId;
@@ -263,14 +265,19 @@ service cloud.firestore {
       allow write: if false;
     }
     function incomeValid(a,uid) {
-      return a.keys().hasOnly(['merchantId','merchantName','currency','totalGrossCents','totalFeeCents','totalNetCents','balanceCents','withdrawalHeldCents','totalWithdrawnCents','totalSponsorSpentCents','lastRevenueId','lastWithdrawalId','lastSponsorId','createdAt','updatedAt'])
+      return a.keys().hasOnly(['merchantId','merchantName','currency','totalGrossCents','totalFeeCents','totalNetCents','balanceCents','withdrawalHeldCents','totalWithdrawnCents','totalSponsorSpentCents','lastRevenueId','lastWithdrawalId','lastSponsorId','createdAt','updatedAt','pendingSettlementCents','totalRefundGrossCents','totalRefundFeeCents','totalRefundNetCents'])
         && a.merchantId==uid && a.currency=='USD' && bounded(a.merchantName,80)
         && a.totalGrossCents is int && a.totalGrossCents>=0 && a.totalFeeCents is int && a.totalFeeCents>=0
         && a.totalNetCents is int && a.totalNetCents>=0 && a.balanceCents is int && a.balanceCents>=0
         && a.withdrawalHeldCents is int && a.withdrawalHeldCents>=0 && a.totalWithdrawnCents is int && a.totalWithdrawnCents>=0
         && a.totalSponsorSpentCents is int && a.totalSponsorSpentCents>=0
+        && a.get('pendingSettlementCents',0) is int && a.get('pendingSettlementCents',0)>=0
+        && a.get('totalRefundGrossCents',0) is int && a.get('totalRefundGrossCents',0)>=0
+        && a.get('totalRefundFeeCents',0) is int && a.get('totalRefundFeeCents',0)>=0
+        && a.get('totalRefundNetCents',0) is int && a.get('totalRefundNetCents',0)>=0
+        && a.get('totalRefundGrossCents',0)-a.get('totalRefundFeeCents',0)==a.get('totalRefundNetCents',0)
         && a.totalGrossCents-a.totalFeeCents==a.totalNetCents
-        && a.balanceCents+a.withdrawalHeldCents+a.totalWithdrawnCents+a.totalSponsorSpentCents==a.totalNetCents
+        && a.balanceCents+a.get('pendingSettlementCents',0)+a.withdrawalHeldCents+a.totalWithdrawnCents+a.totalSponsorSpentCents+a.get('totalRefundNetCents',0)==a.totalNetCents
         && bounded(a.lastRevenueId,80) && bounded(a.lastWithdrawalId,80) && bounded(a.lastSponsorId,80)
         && a.createdAt is timestamp && a.updatedAt==request.time;
     }
@@ -463,6 +470,19 @@ service cloud.firestore {
       }
     }
 
+    match /referralProgram/{id} { allow read: if id=='status'; allow write: if false; }
+    match /referralAccounts/{uid} {
+      allow get: if owner(uid);
+      allow list,write: if false;
+      match /activity/{id} { allow read: if owner(uid); allow write: if false; }
+      match /invitees/{id} { allow read: if owner(uid); allow write: if false; }
+    }
+    match /orderClaims/{id} {
+      allow get,list: if request.auth!=null && request.auth.token.email_verified==true && request.auth.uid in resource.data.participants;
+      allow write: if false;
+    }
+    match /merchantSettlements/{id} { allow read: if owner(resource.data.merchantId); allow write: if false; }
+    match /merchantRefunds/{id} { allow read: if owner(resource.data.merchantId); allow write: if false; }
     match /{document=**} { allow read, write: if false; }
   }
 }
