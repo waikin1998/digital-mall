@@ -510,6 +510,24 @@ service cloud.firestore {
     }
     match /merchantSettlements/{id} { allow read: if owner(resource.data.merchantId); allow write: if false; }
     match /merchantRefunds/{id} { allow read: if owner(resource.data.merchantId); allow write: if false; }
+    function catalogAlias(d,i) { return d.aliases.size()<=i || (d.aliases[i] is string && d.aliases[i].size()>0 && d.aliases[i].size()<=160); }
+    function catalogShape(d,id) {
+      return id.matches('[A-Za-z0-9_-]{1,80}') && d.keys().hasOnly(['parentId','name','icon','section','order','visible','archived','aliases','revision','createdAt','updatedAt','updatedBy'])
+        && d.parentId is string && (d.parentId=='' || d.parentId.matches('[A-Za-z0-9_-]{1,80}')) && d.parentId!=id
+        && d.name is string && d.name.size()>0 && d.name.size()<=(d.parentId==''?120:160)
+        && d.icon is string && (d.icon=='' || d.icon.matches('[a-z0-9-]{1,40}'))
+        && d.section in ['accounts','games','topups'] && d.order is int && d.order>=-1000000 && d.order<=1000000
+        && d.visible is bool && d.archived is bool && (!d.archived || !d.visible)
+        && d.aliases is list && d.aliases.size()<=20 && catalogAlias(d,0) && catalogAlias(d,1) && catalogAlias(d,2) && catalogAlias(d,3) && catalogAlias(d,4) && catalogAlias(d,5) && catalogAlias(d,6) && catalogAlias(d,7) && catalogAlias(d,8) && catalogAlias(d,9) && catalogAlias(d,10) && catalogAlias(d,11) && catalogAlias(d,12) && catalogAlias(d,13) && catalogAlias(d,14) && catalogAlias(d,15) && catalogAlias(d,16) && catalogAlias(d,17) && catalogAlias(d,18) && catalogAlias(d,19)
+        && d.revision is int && d.revision>0 && d.createdAt is timestamp && d.updatedAt==request.time && d.updatedBy==request.auth.uid
+        && (d.parentId=='' || (getAfter(/databases/$(database)/documents/catalogCategories/$(d.parentId)).data.parentId=='' && getAfter(/databases/$(database)/documents/catalogCategories/$(d.parentId)).data.section==d.section));
+    }
+    match /catalogCategories/{id} {
+      allow get,list: if true;
+      allow create: if administrator() && catalogShape(request.resource.data,id) && request.resource.data.revision==1 && request.resource.data.createdAt==request.time;
+      allow update: if administrator() && catalogShape(request.resource.data,id) && request.resource.data.parentId==resource.data.parentId && request.resource.data.revision==resource.data.revision+1 && request.resource.data.createdAt==resource.data.createdAt;
+      allow delete: if false;
+    }
     match /{document=**} { allow read, write: if false; }
   }
 }
