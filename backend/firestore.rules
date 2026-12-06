@@ -417,10 +417,10 @@ service cloud.firestore {
     function inboxUser() { return request.auth!=null && request.auth.token.email_verified==true; }
     function inboxMember(t) { return inboxUser() && request.auth.uid in t.participants; }
     function inboxThreadShape(t,id) {
-      return t.keys().hasOnly(['buyerUid','merchantUid','participants','buyerName','merchantName','merchantAvatarUrl','lastMessage','lastMessageId','lastSenderUid','lastMessageAt','buyerReadAt','merchantReadAt','createdAt','updatedAt'])
+      return t.keys().hasOnly(['buyerUid','merchantUid','participants','buyerName','buyerAvatarUrl','merchantName','merchantAvatarUrl','lastMessage','lastMessageId','lastSenderUid','lastMessageAt','buyerReadAt','merchantReadAt','createdAt','updatedAt'])
         && t.buyerUid is string && t.buyerUid.matches('[A-Za-z0-9_-]{1,128}') && t.merchantUid is string && t.merchantUid.matches('[A-Za-z0-9_-]{1,128}')
         && t.buyerUid!=t.merchantUid && id==t.buyerUid+'~'+t.merchantUid && t.participants==[t.buyerUid,t.merchantUid]
-        && bounded(t.buyerName,100) && t.buyerName.size()>0 && bounded(t.merchantName,80) && bounded(t.merchantAvatarUrl,80000)
+        && bounded(t.get('buyerAvatarUrl',''),80000) && bounded(t.buyerName,100) && t.buyerName.size()>0 && bounded(t.merchantName,80) && bounded(t.merchantAvatarUrl,80000)
         && bounded(t.lastMessage,2000) && bounded(t.lastMessageId,80) && bounded(t.lastSenderUid,128)
         && (t.lastMessageAt==null || t.lastMessageAt is timestamp) && (t.buyerReadAt==null || t.buyerReadAt is timestamp) && (t.merchantReadAt==null || t.merchantReadAt is timestamp)
         && t.createdAt is timestamp && t.updatedAt is timestamp;
@@ -449,6 +449,12 @@ service cloud.firestore {
         ? t.diff(old).affectedKeys().hasOnly(['buyerReadAt']) && t.buyerReadAt==request.time
         : t.diff(old).affectedKeys().hasOnly(['merchantReadAt']) && t.merchantReadAt==request.time);
     }
+    function inboxIdentity(t,old,id) {
+      let m=get(/databases/$(database)/documents/publicMerchants/$(old.merchantUid)).data;
+      return inboxMember(old) && inboxThreadShape(t,id) && (request.auth.uid==old.buyerUid
+        ? t.diff(old).affectedKeys().hasOnly(['buyerName','buyerAvatarUrl'])
+        : t.diff(old).affectedKeys().hasOnly(['merchantName','merchantAvatarUrl']) && t.merchantName==m.name && t.merchantAvatarUrl==m.get('avatarUrl',''));
+    }
     function inboxMessage(m,id,msgId) {
       let t=getAfter(/databases/$(database)/documents/conversations/$(id)).data;
       return inboxMember(t) && msgId.matches('[A-Za-z0-9_-]{16,80}')
@@ -461,7 +467,7 @@ service cloud.firestore {
       allow get: if inboxUser() && (resource==null || inboxMember(resource.data));
       allow list: if inboxMember(resource.data);
       allow create: if inboxNew(request.resource.data,id);
-      allow update: if inboxRead(request.resource.data,resource.data) || (request.resource.data.lastMessageId.matches('[A-Za-z0-9_-]{16,80}') && inboxSummary(request.resource.data,resource.data,id));
+      allow update: if inboxRead(request.resource.data,resource.data) || inboxIdentity(request.resource.data,resource.data,id) || (request.resource.data.lastMessageId.matches('[A-Za-z0-9_-]{16,80}') && inboxSummary(request.resource.data,resource.data,id));
       allow delete: if false;
       match /messages/{messageId} {
         allow get,list: if inboxMember(get(/databases/$(database)/documents/conversations/$(id)).data);
@@ -480,6 +486,27 @@ service cloud.firestore {
     match /orderClaims/{id} {
       allow get,list: if request.auth!=null && request.auth.token.email_verified==true && request.auth.uid in resource.data.participants;
       allow write: if false;
+    }
+    match /platformNotifications/{id} {
+      allow get,list: if inboxUser() && (administrator() || resource.data.targetUid=='all' || resource.data.targetUid==request.auth.uid);
+      allow create: if administrator() && id.matches('[A-Za-z0-9_-]{16,80}')
+        && request.resource.data.keys().hasOnly(['targetUid','title','body','senderUid','createdAt'])
+        && request.resource.data.targetUid is string && request.resource.data.targetUid.matches('[A-Za-z0-9_-]{1,128}')
+        && bounded(request.resource.data.title,100) && request.resource.data.title.size()>0
+        && bounded(request.resource.data.body,2000) && request.resource.data.body.size()>0
+        && request.resource.data.senderUid==request.auth.uid && request.resource.data.createdAt==request.time;
+      allow update,delete: if false;
+    }
+    match /inboxReceipts/{uid}/items/{id} {
+      allow read: if owner(uid);
+      allow create,update: if owner(uid) && request.resource.data.keys().hasOnly(['uid','key','readAt'])
+        && request.resource.data.uid==uid && request.resource.data.key==id
+        && id.matches('(claim|notice)_[A-Za-z0-9_-]{1,100}') && request.resource.data.readAt==request.time;
+      allow delete: if false;
+    }
+    match /afterSaleEvidence/{id} {
+      allow get: if request.auth!=null && request.auth.token.email_verified==true && request.auth.uid in resource.data.participants;
+      allow list,write: if false;
     }
     match /merchantSettlements/{id} { allow read: if owner(resource.data.merchantId); allow write: if false; }
     match /merchantRefunds/{id} { allow read: if owner(resource.data.merchantId); allow write: if false; }
