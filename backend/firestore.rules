@@ -195,7 +195,7 @@ service cloud.firestore {
     }
     function productStockValid(v,id) {
       let p=getAfter(/databases/$(database)/documents/publicProducts/$(id)).data;
-      return v.keys().hasOnly(['merchantId','items','seen','count','revision','createdAt','updatedAt'])
+      return v.keys().hasOnly(['merchantId','items','seen','count','revision','lastChangeId','createdAt','updatedAt'])
         && approvedMerchant(v.merchantId) && p.merchantId==v.merchantId && p.inventoryMode=='managed'
         && v.items is map && v.seen is map && v.count==v.items.size() && v.count<=999999
         && v.seen.keys().hasAll(v.items.keys()) && v.revision is int && v.revision>0
@@ -208,20 +208,51 @@ service cloud.firestore {
         && v.items.diff(old.items).removedKeys().size()==0 && v.items.diff(old.items).changedKeys().size()==0
         && v.seen.keys().hasAll(old.get('seen',{}).keys()) && !v.items.diff(old.items).addedKeys().hasAny(old.get('seen',{}).keys());
     }
+    function inventoryBefore(id) {
+      let p=get(/databases/$(database)/documents/publicProducts/$(id)).data;
+      return exists(/databases/$(database)/documents/productInventories/$(id))
+        ? get(/databases/$(database)/documents/productInventories/$(id)).data
+        : get(/databases/$(database)/documents/merchantInventories/$(p.merchantId)/versions/$(string(p.applicationRevision))).data;
+    }
+    function singleInventoryChange(v,id) {
+      let c=getAfter(/databases/$(database)/documents/productInventoryChanges/$(v.lastChangeId)).data;
+      let old=inventoryBefore(id);
+      return v.lastChangeId is string && v.lastChangeId.matches('^[a-f0-9]{32}$')
+        && c.keys().hasOnly(['merchantId','productId','itemId','newItemId','action','before','after','beforeCount','afterCount','createdAt'])
+        && c.merchantId==v.merchantId && c.productId==id && c.createdAt==request.time
+        && c.itemId is string && c.itemId.matches('^[a-f0-9]{64}$') && c.newItemId is string && c.newItemId.matches('^[a-f0-9]{64}$')
+        && c.action in ['edit','delete'] && c.before is string && c.before==old.items[c.itemId]
+        && c.after is string && c.after.size()<=8192
+        && old.count==old.items.size() && c.beforeCount==old.count && c.afterCount==v.count
+        && v.seen.keys().hasAll(old.items.keys())
+        && v.seen.diff(old.get('seen',{})).removedKeys().size()==0 && v.seen.diff(old.get('seen',{})).changedKeys().size()==0
+        && v.items.diff(old.items).affectedKeys().hasOnly([c.itemId,c.newItemId]) && v.items.diff(old.items).affectedKeys().size()>0
+        && ((c.action=='delete' && c.newItemId==c.itemId && c.after=='' && !(c.itemId in v.items) && v.count==old.count-1)
+          || (c.action=='edit' && c.after.size()>0 && v.items[c.newItemId]==c.after && v.seen[c.newItemId]==true && v.count==old.count
+            && (c.newItemId==c.itemId || (!(c.itemId in v.items) && !(c.newItemId in old.items) && !(c.newItemId in old.get('seen',{}))))));
+    }
+    match /productInventoryChanges/{id} {
+      allow get: if administrator() || (resource==null && request.auth!=null && request.auth.token.email_verified==true) || owner(resource.data.merchantId);
+      allow list,update,delete: if false;
+      allow create: if approvedMerchant(request.resource.data.merchantId)
+        && getAfter(/databases/$(database)/documents/productInventories/$(request.resource.data.productId)).data.lastChangeId==id
+        && singleInventoryChange(getAfter(/databases/$(database)/documents/productInventories/$(request.resource.data.productId)).data,request.resource.data.productId);
+    }
     match /productInventories/{id} {
       allow get: if administrator() || (resource==null && request.auth!=null && request.auth.token.email_verified==true) || owner(resource.data.merchantId);
       allow list,delete: if false;
       allow create: if productStockValid(request.resource.data,id)
         && request.resource.data.revision==1 && request.resource.data.createdAt==request.time
-        && (!exists(/databases/$(database)/documents/publicProducts/$(id)) || preservesOriginalStock(request.resource.data,id));
+        && (!exists(/databases/$(database)/documents/publicProducts/$(id)) || preservesOriginalStock(request.resource.data,id) || singleInventoryChange(request.resource.data,id));
       allow update: if productStockValid(request.resource.data,id)
         && request.resource.data.merchantId==resource.data.merchantId && request.resource.data.createdAt==resource.data.createdAt
         && request.resource.data.revision==resource.data.revision+1
-        && request.resource.data.items.diff(resource.data.items).removedKeys().size()==0
-        && request.resource.data.items.diff(resource.data.items).changedKeys().size()==0
         && request.resource.data.seen.diff(resource.data.seen).removedKeys().size()==0
         && request.resource.data.seen.diff(resource.data.seen).changedKeys().size()==0
-        && !request.resource.data.items.diff(resource.data.items).addedKeys().hasAny(resource.data.seen.keys());
+        && ((request.resource.data.items.diff(resource.data.items).removedKeys().size()==0
+          && request.resource.data.items.diff(resource.data.items).changedKeys().size()==0
+          && !request.resource.data.items.diff(resource.data.items).addedKeys().hasAny(resource.data.seen.keys()))
+          || singleInventoryChange(request.resource.data,id));
     }
     match /publicProducts/{uid} {
       allow get: if resource==null && request.auth!=null && request.auth.token.email_verified==true;
