@@ -195,7 +195,7 @@ service cloud.firestore {
     }
     function productStockValid(v,id) {
       let p=getAfter(/databases/$(database)/documents/publicProducts/$(id)).data;
-      return v.keys().hasOnly(['merchantId','items','seen','count','revision','lastChangeId','createdAt','updatedAt'])
+      return v.keys().hasOnly(['merchantId','items','seen','count','revision','lastChangeId','lastExportId','createdAt','updatedAt'])
         && approvedMerchant(v.merchantId) && p.merchantId==v.merchantId && p.inventoryMode=='managed'
         && v.items is map && v.seen is map && v.count==v.items.size() && v.count<=999999
         && v.seen.keys().hasAll(v.items.keys()) && v.revision is int && v.revision>0
@@ -231,6 +231,20 @@ service cloud.firestore {
           || (c.action=='edit' && c.after.size()>0 && v.items[c.newItemId]==c.after && v.seen[c.newItemId]==true && v.count==old.count
             && (c.newItemId==c.itemId || (!(c.itemId in v.items) && !(c.newItemId in old.items) && !(c.newItemId in old.get('seen',{}))))));
     }
+    function stockExportValid(v,id) {
+      let e=getAfter(/databases/$(database)/documents/productInventories/$(id)/exports/$(v.lastExportId)).data;
+      let old=inventoryBefore(id);
+      return v.lastExportId is string && v.lastExportId.matches('^[a-f0-9]{32}$')
+        && e.keys().hasOnly(['merchantId','productId','items','count','beforeCount','afterCount','createdAt'])
+        && e.merchantId==v.merchantId && e.productId==id && e.createdAt==request.time
+        && e.items is map && e.count==e.items.size() && e.count>0
+        && e.items.keys().hasOnly(old.items.keys()) && old.items.diff(e.items).changedKeys().size()==0
+        && old.count==old.items.size() && e.beforeCount==old.count && e.afterCount==v.count && v.count==old.count-e.count
+        && v.items.diff(old.items).addedKeys().size()==0 && v.items.diff(old.items).changedKeys().size()==0
+        && v.items.diff(old.items).removedKeys()==e.items.keys().toSet()
+        && v.seen.keys().hasAll(old.items.keys())
+        && v.seen.diff(old.get('seen',{})).removedKeys().size()==0 && v.seen.diff(old.get('seen',{})).changedKeys().size()==0;
+    }
     match /productInventoryChanges/{id} {
       allow get: if administrator() || (resource==null && request.auth!=null && request.auth.token.email_verified==true) || owner(resource.data.merchantId);
       allow list,update,delete: if false;
@@ -243,7 +257,7 @@ service cloud.firestore {
       allow list,delete: if false;
       allow create: if productStockValid(request.resource.data,id)
         && request.resource.data.revision==1 && request.resource.data.createdAt==request.time
-        && (!exists(/databases/$(database)/documents/publicProducts/$(id)) || preservesOriginalStock(request.resource.data,id) || singleInventoryChange(request.resource.data,id));
+        && (!exists(/databases/$(database)/documents/publicProducts/$(id)) || preservesOriginalStock(request.resource.data,id) || singleInventoryChange(request.resource.data,id) || stockExportValid(request.resource.data,id));
       allow update: if productStockValid(request.resource.data,id)
         && request.resource.data.merchantId==resource.data.merchantId && request.resource.data.createdAt==resource.data.createdAt
         && request.resource.data.revision==resource.data.revision+1
@@ -252,7 +266,16 @@ service cloud.firestore {
         && ((request.resource.data.items.diff(resource.data.items).removedKeys().size()==0
           && request.resource.data.items.diff(resource.data.items).changedKeys().size()==0
           && !request.resource.data.items.diff(resource.data.items).addedKeys().hasAny(resource.data.seen.keys()))
-          || singleInventoryChange(request.resource.data,id));
+          || singleInventoryChange(request.resource.data,id) || stockExportValid(request.resource.data,id));
+      match /exports/{operationId} {
+        allow get: if administrator() || (resource==null && request.auth!=null && request.auth.token.email_verified==true)
+          || owner(get(/databases/$(database)/documents/publicProducts/$(id)).data.merchantId);
+        allow list: if administrator() || owner(get(/databases/$(database)/documents/publicProducts/$(id)).data.merchantId);
+        allow update,delete: if false;
+        allow create: if productStockValid(getAfter(/databases/$(database)/documents/productInventories/$(id)).data,id)
+          && getAfter(/databases/$(database)/documents/productInventories/$(id)).data.lastExportId==operationId
+          && stockExportValid(getAfter(/databases/$(database)/documents/productInventories/$(id)).data,id);
+      }
     }
     match /publicProducts/{uid} {
       allow get: if resource==null && request.auth!=null && request.auth.token.email_verified==true;
