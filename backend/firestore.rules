@@ -310,6 +310,21 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']) && request.resource.data.updatedAt==request.time;
       allow delete: if false;
     }
+    match /productExportSales/{productId}/records/{operationId} {
+      function exportSaleValid(d) {
+        let p=get(/databases/$(database)/documents/publicProducts/$(productId)).data;
+        let e=getAfter(/databases/$(database)/documents/productInventories/$(productId)/exports/$(operationId)).data;
+        return owner(p.merchantId) && operationId.matches('^[a-f0-9]{32}$')
+          && d.keys().hasOnly(['merchantId','productId','quantity','exportedAt','source'])
+          && d.merchantId==p.merchantId && d.productId==productId && d.source=='merchant_export'
+          && d.quantity is int && d.quantity>0 && d.quantity==e.count && e.count==e.items.size()
+          && e.merchantId==d.merchantId && e.productId==productId && d.exportedAt==e.createdAt;
+      }
+      allow read: if get(/databases/$(database)/documents/publicProducts/$(productId)).data.published==true
+        || owner(get(/databases/$(database)/documents/publicProducts/$(productId)).data.merchantId) || administrator();
+      allow create: if exportSaleValid(request.resource.data);
+      allow update,delete: if false;
+    }
     match /productPurchaseRecords/{productId}/records/{orderId} {
       allow read: if get(/databases/$(database)/documents/publicProducts/$(productId)).data.published==true || administrator();
       allow write: if false;

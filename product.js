@@ -5,16 +5,16 @@ const productUrl=id=>routeUrl('product/details')+'?id='+encodeURIComponent(id);
 function publicProduct(p){return !!p&&p.status==='published'&&REF.merchants.some(m=>m.id===p.merchantId&&m.active===true)}
 function relatedProducts(current,products=REF.products,max=6){return products.filter(p=>publicProduct(p)&&p.id!==current.id&&p.category===current.category).sort((a,b)=>Number(b.subcategory===current.subcategory)-Number(a.subcategory===current.subcategory)||String(a.id).localeCompare(String(b.id))).slice(0,max)}
 function productImage(p){const src=p.imageUrl|| (p.image?asset('images/product/'+p.image):'');return /^(https:\/\/|data:image\/(png|jpeg|webp);base64,|assets\/)/.test(src)?`<img src="${esc(src)}" alt="${esc(p.title||'商品图片')}" loading="lazy">`:`<span class="product-image-placeholder">${fa('f03e')}</span>`}
-// Sold quantity comes from server-created purchase receipts, independent of stock changes.
+// Sold quantity combines website purchase receipts and verified merchant export sales; ordinary deletions do not count.
 const productSalesCache=new Map();let productSalesRefreshQueued=false;
 function productSalesVersion(p){return String(p.stock)+':'+String(p.salesVersion||0)}
 function productStockSales(p,preview=false){
  const stock=Number.isSafeInteger(p.stock)?p.stock:0;if(preview||!p.id)return `<span class="product-stock-sales"><span>库存: <b>${stock}</b></span></span>`;
  const version=productSalesVersion(p),cached=productSalesCache.get(p.id),count=cached?.version===version&&Number.isSafeInteger(cached.count)?String(cached.count):'—';queueProductSalesRefresh();
- return `<span class="product-stock-sales"><span>库存: <b>${stock}</b></span><span data-product-sold="${esc(p.id)}" data-sales-version="${esc(version)}" title="累计已发货件数">已售 <b>${count}</b></span></span>`;
+ return `<span class="product-stock-sales"><span>库存: <b>${stock}</b></span><span data-product-sold="${esc(p.id)}" data-sales-version="${esc(version)}" title="累计已售件数（网站购买＋商家导出）">已售 <b>${count}</b></span></span>`;
 }
 function queueProductSalesRefresh(){if(productSalesRefreshQueued)return;productSalesRefreshQueued=true;Promise.resolve().then(()=>{productSalesRefreshQueued=false;refreshProductSales()})}
-function paintProductSales(id,entry){document.querySelectorAll('[data-product-sold]').forEach(node=>{if(node.dataset.productSold!==id||node.dataset.salesVersion!==entry.version)return;const text=Number.isSafeInteger(entry.count)?String(entry.count):'—',value=node.querySelector('b');if(value&&value.textContent!==text)value.textContent=text;node.title=entry.error?'销量暂时无法读取，请稍后重试':'累计已发货件数'})}
+function paintProductSales(id,entry){document.querySelectorAll('[data-product-sold]').forEach(node=>{if(node.dataset.productSold!==id||node.dataset.salesVersion!==entry.version)return;const text=Number.isSafeInteger(entry.count)?String(entry.count):'—',value=node.querySelector('b');if(value&&value.textContent!==text)value.textContent=text;node.title=entry.error?'销量暂时无法读取，请稍后重试':'累计已售件数（网站购买＋商家导出）'})}
 function refreshProductSales(force=false){
  if(!window.mallLoadProductSales)return;const visible=new Map();document.querySelectorAll('[data-product-sold]').forEach(node=>visible.set(node.dataset.productSold,node.dataset.salesVersion));
  for(const [id,version]of visible){const prior=productSalesCache.get(id);if(prior?.version===version&&(prior.loading||!force&&Date.now()-prior.checkedAt<30000))continue;

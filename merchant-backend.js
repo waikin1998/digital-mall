@@ -1,5 +1,5 @@
 import {initFinanceBackend} from './merchant-finance-backend.js?v=20261206income2';
-import {doc,collection,query,where,orderBy,limit,onSnapshot,runTransaction,serverTimestamp,getDoc,getDocs,getAggregateFromServer,sum} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+import {doc,collection,query,where,orderBy,limit,onSnapshot,runTransaction,serverTimestamp,getDoc,getDocs,getAggregateFromServer,sum,documentId,startAfter} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import {onIdTokenChanged} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 export const MERCHANT_ADMIN_UID='Jhxd2XpkKXQcnlRYz0MX4g2ifu32';
 const verified=u=>!!u?.emailVerified;
@@ -31,19 +31,33 @@ export function createMerchantRepository(db,auth){
   const vault=source.data();if(!vault.items||vault.count!==Object.keys(vault.items).length||product.product.stock!==vault.count)throw Error('库存状态正在变化，请刷新后重试。');
   return {ref,stockRef,managed,product,vault};
  }
+ async function syncExportSale(id,operationId,u){
+  if(!/^[A-Za-z0-9_-]{1,128}$/.test(id||'')||!/^[a-f0-9]{32}$/.test(operationId||''))throw Error('导出编号无效。');
+  return runTransaction(db,async tx=>{
+   const productRef=doc(db,'publicProducts',id),exportRef=doc(db,'productInventories',id,'exports',operationId),saleRef=doc(db,'productExportSales',id,'records',operationId);
+   const [product,receipt,sale]=await Promise.all([tx.get(productRef),tx.get(exportRef),tx.get(saleRef)]);
+   if(!product.exists()||product.data().merchantId!==u.uid)throw Error('只能补计自己店铺的导出销量。');
+   if(!receipt.exists())throw Error('导出记录不存在。');const r=receipt.data();
+   if(r.merchantId!==u.uid||r.productId!==id||!Number.isSafeInteger(r.count)||r.count<=0||r.count!==Object.keys(r.items||{}).length||!r.createdAt)throw Error('导出记录无法核实，未计入销量。');
+   if(sale.exists()){if(sale.data().quantity!==r.count||sale.data().merchantId!==u.uid||sale.data().source!=='merchant_export')throw Error('导出销量记录不一致，请核对。');return 0}
+   tx.set(saleRef,{merchantId:u.uid,productId:id,quantity:r.count,exportedAt:r.createdAt,source:'merchant_export'});return r.count;
+  });
+ }
  return {
+  async syncExportSales(id){const u=user();let cursor=null,added=0;do{const q=query(collection(db,'productInventories',id,'exports'),orderBy(documentId()),...(cursor?[startAfter(cursor)]:[]),limit(20)),page=await getDocs(q);for(const receipt of page.docs)added+=await syncExportSale(id,receipt.id,u);cursor=page.size===20?page.docs[page.docs.length-1]:null}while(cursor);return {added}},
   async productInventory(id){const u=user();return runTransaction(db,async tx=>{const s=await productStock(tx,id,u);return {productId:id,items:s.vault.items,count:s.vault.count}})},
   async exportInventory(id,selected,operationId){
    const u=user();if(!/^[A-Za-z0-9_-]{1,128}$/.test(id||'')||!/^[a-f0-9]{32}$/.test(operationId||'')||!Array.isArray(selected)||!selected.length||selected.some(r=>!r||!/^[a-f0-9]{64}$/.test(r.id||'')||typeof r.content!=='string')||new Set(selected.map(r=>r.id)).size!==selected.length)throw Error('请选择有效库存后再导出。');
-   const exportRef=doc(db,'productInventories',id,'exports',operationId);
+   const exportRef=doc(db,'productInventories',id,'exports',operationId),saleRef=doc(db,'productExportSales',id,'records',operationId);
    return runTransaction(db,async tx=>{
-    const prior=await tx.get(exportRef);if(prior.exists()){const r=prior.data();if(r.merchantId!==u.uid||r.productId!==id||r.count!==selected.length||selected.some(row=>r.items[row.id]!==row.content))throw Error('导出编号已被使用，请重新打开列表。');return {id:operationId,items:r.items,count:r.count,stock:r.afterCount}}
+    const prior=await tx.get(exportRef),sale=await tx.get(saleRef);if(prior.exists()){const r=prior.data();if(r.merchantId!==u.uid||r.productId!==id||r.count!==selected.length||selected.some(row=>r.items[row.id]!==row.content))throw Error('导出编号已被使用，请重新打开列表。');if(!sale.exists())tx.set(saleRef,{merchantId:u.uid,productId:id,quantity:r.count,exportedAt:r.createdAt,source:'merchant_export'});return {id:operationId,items:r.items,count:r.count,stock:r.afterCount}}if(sale.exists())throw Error('导出编号已被使用，请重新打开列表。');
     const s=await productStock(tx,id,u),items={...s.vault.items},exported={};
     for(const row of selected){if(typeof items[row.id]!=='string'||items[row.id]!==row.content)throw Error('所选库存已被修改、售出或移除，本次未导出。请刷新后重新选择。');exported[row.id]=items[row.id];delete items[row.id]}
     const count=Object.keys(items).length,seen={...Object.fromEntries(Object.keys(s.vault.items).map(k=>[k,true])),...(s.vault.seen||{})};
     tx.set(s.stockRef,{merchantId:u.uid,items,seen,count,revision:(s.managed.exists()?s.managed.data().revision:0)+1,lastExportId:operationId,createdAt:s.managed.exists()?s.managed.data().createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
     tx.update(s.ref,{'product.stock':count,inventoryMode:'managed',updatedAt:serverTimestamp()});
     tx.set(exportRef,{merchantId:u.uid,productId:id,items:exported,count:selected.length,beforeCount:s.vault.count,afterCount:count,createdAt:serverTimestamp()});
+    tx.set(saleRef,{merchantId:u.uid,productId:id,quantity:selected.length,exportedAt:serverTimestamp(),source:'merchant_export'});
     return {id:operationId,items:exported,count:selected.length,stock:count};
    }).catch(e=>{if(e.code==='permission-denied')throw Error('库存权限或状态已变化，本次导出未确认，请刷新列表后重试。');throw e})
   },
@@ -78,7 +92,7 @@ export function createMerchantRepository(db,auth){
 }
 export async function loadProductSalesTotal(db,id){
  if(!/^[A-Za-z0-9_-]{1,128}$/.test(id||''))throw Error('商品编号无效。');
- const result=await getAggregateFromServer(collection(db,'productPurchaseRecords',id,'records'),{sold:sum('quantity')}),count=result.data().sold;
+ const totals=await Promise.all(['productPurchaseRecords','productExportSales'].map(name=>getAggregateFromServer(collection(db,name,id,'records'),{sold:sum('quantity')}))),parts=totals.map(r=>r.data().sold);if(parts.some(n=>!Number.isSafeInteger(n)||n<0))throw Error('销量统计暂时无法核实。');const count=parts.reduce((a,b)=>a+b,0);
  if(!Number.isSafeInteger(count)||count<0)throw Error('销量统计暂时无法核实。');return count;
 }
 export function initMerchantBackend({db,auth}){
@@ -86,6 +100,9 @@ export function initMerchantBackend({db,auth}){
  window.mallLoadProductSales=id=>loadProductSalesTotal(db,id);window.refreshProductSales?.();
  window.mallLoadPurchases=async id=>{const snap=await getDocs(query(collection(db,'productPurchaseRecords',id,'records'),orderBy('purchasedAt','desc'),limit(20)));return snap.docs.map(d=>d.data())};
  const repo=createMerchantRepository(db,auth);window.mallMerchantApi=repo;
+ const exportSyncDone=new Set(),exportSyncRunning=new Set();
+ async function reconcileExportSales(uid){if(exportSyncDone.has(uid)||exportSyncRunning.has(uid))return;exportSyncRunning.add(uid);try{const own=await getDocs(query(collection(db,'publicProducts'),where('merchantId','==',uid)));for(const p of own.docs){if(auth.currentUser?.uid!==uid)return;await repo.syncExportSales(p.id)}exportSyncDone.add(uid);window.refreshProductSales?.(true);window.dispatchEvent(new Event('mall-export-sales-synced'))}catch{window.dispatchEvent(new Event('mall-export-sales-sync-failed'))}finally{exportSyncRunning.delete(uid)}}
+ window.addEventListener('online',()=>{if(auth.currentUser&&state.merchantAccount?.status==='approved')reconcileExportSales(auth.currentUser.uid)});
  const state={ready:false,user:null,isAdmin:false,merchantAccount:null,pendingCount:null,merchantAccountReady:false,editingProduct:null,editingReady:false,editingError:'',purchaseRequests:[],purchaseRequestsReady:false,application:null,applicationReady:false,applications:[],products:[],orders:[],ordersReady:false,ordersError:'',listLimit:25,error:'',publicError:'',fromCache:true};let stops=[],generation=0,adminLimit=25;
  const paint=()=>window.renderMerchantSession?.(state);
  const error=e=>e.code==='permission-denied'?'申请服务权限尚未就绪，请稍后重试。':e.code==='unavailable'?'网络连接失败，请检查网络后重试。':e.message||'申请服务暂时无法连接。';
@@ -93,7 +110,7 @@ export function initMerchantBackend({db,auth}){
   stops.push(onSnapshot(collection(db,'userFavorites',auth.currentUser.uid,'products'),{includeMetadataChanges:true},snap=>{if(revision!==generation||snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;window.updateShopFavorites?.(snap.docs.map(d=>d.id),true)},()=>window.updateShopFavorites?.([],false)));
   if(slug==='user/orders'||slug==='admin/merchants'&&state.isAdmin)stops.push(onSnapshot(query(collection(db,'purchaseRequests'),where(slug==='admin/merchants'?'status':'buyerUid','==',slug==='admin/merchants'?'pending':auth.currentUser.uid)),{includeMetadataChanges:true},snap=>{if(revision!==generation||snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;state.purchaseRequests=snap.docs.map(d=>({id:d.id,...d.data()}));state.purchaseRequestsReady=true;paint()},()=>{}));
   if(state.isAdmin)stops.push(onSnapshot(query(collection(db,'merchantApplications'),where('status','==','pending')),{includeMetadataChanges:true},snap=>{if(revision!==generation||snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;state.pendingCount=snap.size;window.updateMerchantPendingBadge?.(state.pendingCount)},()=>{if(revision!==generation)return;state.pendingCount=null;window.updateMerchantPendingBadge?.(null)}));
-  stops.push(onSnapshot(doc(db,'merchantAccounts',auth.currentUser.uid),snap=>{if(revision!==generation)return;state.merchantAccount=snap.exists()?snap.data():null;state.merchantAccountReady=true;window.setSellerQualification?.(state.merchantAccount?.status==='approved');paint();window.addMerchantAccountLinks?.(state.isAdmin,state.merchantAccount?.status==='approved'?auth.currentUser.uid:'')},()=>{if(revision!==generation)return;state.merchantAccountReady=true;paint()}));
+  stops.push(onSnapshot(doc(db,'merchantAccounts',auth.currentUser.uid),snap=>{if(revision!==generation)return;state.merchantAccount=snap.exists()?snap.data():null;state.merchantAccountReady=true;if(state.merchantAccount?.status==='approved')reconcileExportSales(auth.currentUser.uid);window.setSellerQualification?.(state.merchantAccount?.status==='approved');paint();window.addMerchantAccountLinks?.(state.isAdmin,state.merchantAccount?.status==='approved'?auth.currentUser.uid:'')},()=>{if(revision!==generation)return;state.merchantAccountReady=true;paint()}));
   if(slug==='seller'&&new URLSearchParams(location.search).get('id')===auth.currentUser.uid)stops.push(onSnapshot(query(collection(db,'publicProducts'),where('merchantId','==',auth.currentUser.uid)),{includeMetadataChanges:true},snap=>{if(revision!==generation||snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;window.updateSellerOwner?.({uid:auth.currentUser.uid,qualified:state.merchantAccount?.status==='approved',ready:true,products:snap.docs.map(d=>({id:d.id,...d.data()}))})},()=>window.sellerOwnerFailure?.()));
   if(slug==='user/seller/products/edit'){const id=new URLSearchParams(location.search).get('id');if(id)stops.push(onSnapshot(doc(db,'publicProducts',id),{includeMetadataChanges:true},snap=>{if(revision!==generation||snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;state.editingProduct=snap.exists()?{id:snap.id,...snap.data()}:null;state.editingReady=true;paint()},()=>{if(revision!==generation)return;state.editingError='无法读取此商品，或当前账号没有访问权限。';state.editingReady=true;paint()}));else{state.editingReady=true;paint()}}
   if(slug==='user/orders'||slug==='user/orders/details'){const id=new URLSearchParams(location.search).get('id');if(slug==='user/orders/details'&&!id){state.ordersReady=true;paint();return}const ref=slug==='user/orders/details'&&id?doc(db,'customerOrders',id):query(collection(db,'customerOrders'),where('buyerUid','==',auth.currentUser.uid),limit(100));stops.push(onSnapshot(ref,{includeMetadataChanges:true},snap=>{if(revision!==generation)return;state.orders=snap.docs?snap.docs.map(d=>({id:d.id,...d.data()})):snap.exists()?[{id:snap.id,...snap.data()}]:[];state.orders.sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0));state.ordersReady=!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites;paint()},e=>{if(revision!==generation)return;state.ordersError='无法读取此订单，或当前账户没有访问权限。';paint()}))}
