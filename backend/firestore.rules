@@ -195,10 +195,13 @@ service cloud.firestore {
     }
     function productStockValid(v,id) {
       let p=getAfter(/databases/$(database)/documents/publicProducts/$(id)).data;
-      return v.keys().hasOnly(['merchantId','items','seen','count','revision','lastChangeId','lastExportId','createdAt','updatedAt'])
+      return v.keys().hasOnly(['merchantId','items','seen','restockable','count','revision','lastChangeId','lastExportId','createdAt','updatedAt'])
         && approvedMerchant(v.merchantId) && p.merchantId==v.merchantId && p.inventoryMode=='managed'
         && v.items is map && v.seen is map && v.count==v.items.size() && v.count<=999999
-        && v.seen.keys().hasAll(v.items.keys()) && v.revision is int && v.revision>0
+        && v.seen.keys().hasAll(v.items.keys())
+        && v.get('restockable',[]) is list && v.get('restockable',[]).size()==v.get('restockable',[]).toSet().size()
+        && v.get('restockable',[]).toSet().difference(v.seen.keys().toSet()).size()==0 && !v.get('restockable',[]).hasAny(v.items.keys())
+        && v.revision is int && v.revision>0
         && p.product.stock==v.count && v.updatedAt==request.time;
     }
     function preservesOriginalStock(v,id) {
@@ -206,7 +209,8 @@ service cloud.firestore {
       let old=get(/databases/$(database)/documents/merchantInventories/$(p.merchantId)/versions/$(string(p.applicationRevision))).data;
       return p.get('inventoryMode','legacy')=='legacy'
         && v.items.diff(old.items).removedKeys().size()==0 && v.items.diff(old.items).changedKeys().size()==0
-        && v.seen.keys().hasAll(old.get('seen',{}).keys()) && !v.items.diff(old.items).addedKeys().hasAny(old.get('seen',{}).keys());
+        && v.seen.keys().hasAll(old.get('seen',{}).keys()) && !v.items.diff(old.items).addedKeys().hasAny(old.get('seen',{}).keys())
+        && v.get('restockable',[])==old.get('restockable',[]);
     }
     function inventoryBefore(id) {
       let p=get(/databases/$(database)/documents/publicProducts/$(id)).data;
@@ -227,8 +231,9 @@ service cloud.firestore {
         && v.seen.keys().hasAll(old.items.keys())
         && v.seen.diff(old.get('seen',{})).removedKeys().size()==0 && v.seen.diff(old.get('seen',{})).changedKeys().size()==0
         && v.items.diff(old.items).affectedKeys().hasOnly([c.itemId,c.newItemId]) && v.items.diff(old.items).affectedKeys().size()>0
-        && ((c.action=='delete' && c.newItemId==c.itemId && c.after=='' && !(c.itemId in v.items) && v.count==old.count-1)
-          || (c.action=='edit' && c.after.size()>0 && v.items[c.newItemId]==c.after && v.seen[c.newItemId]==true && v.count==old.count
+        && ((c.action=='delete' && c.newItemId==c.itemId && c.after=='' && !(c.itemId in v.items) && v.count==old.count-1
+            && v.get('restockable',[]).toSet()==old.get('restockable',[]).toSet().union([c.itemId].toSet()))
+          || (c.action=='edit' && v.get('restockable',[])==old.get('restockable',[]) && c.after.size()>0 && v.items[c.newItemId]==c.after && v.seen[c.newItemId]==true && v.count==old.count
             && (c.newItemId==c.itemId || (!(c.itemId in v.items) && !(c.newItemId in old.items) && !(c.newItemId in old.get('seen',{}))))));
     }
     function stockExportValid(v,id) {
@@ -243,7 +248,8 @@ service cloud.firestore {
         && v.items.diff(old.items).addedKeys().size()==0 && v.items.diff(old.items).changedKeys().size()==0
         && v.items.diff(old.items).removedKeys()==e.items.keys().toSet()
         && v.seen.keys().hasAll(old.items.keys())
-        && v.seen.diff(old.get('seen',{})).removedKeys().size()==0 && v.seen.diff(old.get('seen',{})).changedKeys().size()==0;
+        && v.seen.diff(old.get('seen',{})).removedKeys().size()==0 && v.seen.diff(old.get('seen',{})).changedKeys().size()==0
+        && v.get('restockable',[])==old.get('restockable',[]);
     }
     match /productInventoryChanges/{id} {
       allow get: if administrator() || (resource==null && request.auth!=null && request.auth.token.email_verified==true) || owner(resource.data.merchantId);
@@ -265,7 +271,8 @@ service cloud.firestore {
         && request.resource.data.seen.diff(resource.data.seen).changedKeys().size()==0
         && ((request.resource.data.items.diff(resource.data.items).removedKeys().size()==0
           && request.resource.data.items.diff(resource.data.items).changedKeys().size()==0
-          && !request.resource.data.items.diff(resource.data.items).addedKeys().hasAny(resource.data.seen.keys()))
+          && !request.resource.data.items.diff(resource.data.items).addedKeys().hasAny(resource.data.seen.keys().toSet().difference(resource.data.get('restockable',[]).toSet()))
+          && request.resource.data.get('restockable',[]).toSet()==resource.data.get('restockable',[]).toSet().difference(request.resource.data.items.diff(resource.data.items).addedKeys()))
           || singleInventoryChange(request.resource.data,id) || stockExportValid(request.resource.data,id));
       match /exports/{operationId} {
         allow get: if administrator() || (resource==null && request.auth!=null && request.auth.token.email_verified==true)
